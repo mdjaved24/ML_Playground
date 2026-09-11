@@ -7,12 +7,39 @@ import {
   MdPlayArrow as PlayIcon,
   MdDownload as DownloadIcon,
   MdDelete as DeleteIcon,
-  MdArrowBack as BackIcon
+  MdArrowBack as BackIcon,
+  MdCode as CodeIcon,
+  MdMenuBook as NotebookIcon
 } from 'react-icons/md';
 import { FiSearch, FiFilter } from 'react-icons/fi';
 
 import Navbar from '../../components/Navbar';
 import Footer from '../../components/Footer';
+
+// Helper function to format accuracy based on type
+const formatAccuracy = (accuracy, problemType) => {
+  const isClassification = problemType === 'classification';
+  const numAccuracy = parseFloat(accuracy);
+  
+  if (isClassification) {
+    // Classification: 0.7965 -> 79.65%
+    const percentValue = numAccuracy * 100;
+    return {
+      display: `${percentValue.toFixed(1)}%`,
+      barValue: Math.max(0, Math.min(100, percentValue)),
+      isPercentage: true,
+      rawValue: numAccuracy
+    };
+  } else {
+    // Regression: Show raw R² value with 4 decimal places
+    return {
+      display: numAccuracy.toFixed(4),
+      barValue: null,
+      isPercentage: false,
+      rawValue: numAccuracy
+    };
+  }
+};
 
 const SavedModels = () => {
   const [models, setModels] = useState([]);
@@ -25,11 +52,14 @@ const SavedModels = () => {
   const [categoricalOptions, setCategoricalOptions] = useState({});
   const [searchTerm, setSearchTerm] = useState('');
   const [filterProblemType, setFilterProblemType] = useState('all');
+  const [busyModelId, setBusyModelId] = useState(null);
 
   const API_URL = import.meta.env.VITE_API_URL;
   const accessToken = localStorage.getItem('access');
 
+  // -------------------------------------------------------------------------
   // Fetch saved models
+  // -------------------------------------------------------------------------
   useEffect(() => {
     document.title = 'Models';
     
@@ -54,15 +84,15 @@ const SavedModels = () => {
     fetchModels();
   }, []);
 
+  // -------------------------------------------------------------------------
   // Filter and search models
+  // -------------------------------------------------------------------------
   const filteredModels = models.filter(model => {
-    // Search term matching
     const matchesSearch = 
-      model.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      model.algorithm.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      model.problem_type?.toLowerCase().includes(searchTerm.toLowerCase());
+      (model.name ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (model.algorithm ?? '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (model.problem_type ?? '').toLowerCase().includes(searchTerm.toLowerCase());
     
-    // Problem type filtering
     const matchesProblemType = 
       filterProblemType === 'all' || 
       (model.problem_type && model.problem_type.toLowerCase() === filterProblemType);
@@ -70,181 +100,268 @@ const SavedModels = () => {
     return matchesSearch && matchesProblemType;
   });
 
-
-  // Download model as joblib file
-  const downloadModel = async (modelId) => {
-  try {
-    const model = models.find(model => model.id === modelId);
-    if (!model) throw new Error('Model not found');
-    
-    let name = model.name;
-    name = name.split(' ').join('-');
-
-    const response = await axios.get(`${API_URL}/file/download-model/${modelId}/`, {
-      responseType: 'blob',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`
-      }
-    });
-
-    // Extract filename from Content-Disposition header
-    let filename = `${name}.zip`; // default fallback
-    
-    // Create download link
-    const url = window.URL.createObjectURL(new Blob([response.data]));
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    
-    // Clean up
-    setTimeout(() => {
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
-    }, 100);
-    
-  } catch (error) {
-    console.error('Error downloading model:', error);
-    toast.error(error.response?.data?.error || 'Failed to download model. Please try again.');
-  }
-};
-
-
-  // Delete Model
-const deleteModel = async (modelId) => {
-  if (typeof modelId !== 'number') {
-    toast.error('Invalid model ID');
-    return;
-  }
-  if (window.confirm('Are you sure you want to permanently delete this model?')) {
+  // -------------------------------------------------------------------------
+  // Export as standalone .py script
+  // -------------------------------------------------------------------------
+  const exportScript = async (modelId) => {
     try {
-      const response = await axios.delete(`${API_URL}/file/saved-model/${modelId}/`, {
+      const model = models.find(m => m.id === modelId);
+      if (!model) throw new Error('Model not found');
+
+      const name = (model.name || 'model').split(' ').join('-');
+
+      setBusyModelId(modelId);
+      const response = await axios.get(
+        `${API_URL}/file/export-script/${modelId}/`,
+        {
+          responseType: 'blob',
+          headers: { 'Authorization': `Bearer ${accessToken}` },
+        }
+      );
+
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `${name}_predict.py`);
+      document.body.appendChild(link);
+      link.click();
+
+      setTimeout(() => {
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(url);
+      }, 100);
+
+      toast.success('Python script exported');
+    } catch (error) {
+      console.error('Error exporting script:', error);
+      toast.error(
+        error.response?.data?.error || 'Failed to export script'
+      );
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Export as Jupyter notebook (.ipynb)
+  // -------------------------------------------------------------------------
+  const exportNotebook = async (modelId) => {
+    try {
+      const model = models.find(m => m.id === modelId);
+      if (!model) throw new Error('Model not found');
+
+      const name = (model.name || 'model').split(' ').join('-');
+
+      setBusyModelId(modelId);
+      const response = await axios.get(
+        `${API_URL}/file/export-notebook/${modelId}/`,
+        {
+          responseType: 'blob',
+          headers: { 'Authorization': `Bearer ${accessToken}` },
+        }
+      );
+
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `${name}.ipynb`);
+      document.body.appendChild(link);
+      link.click();
+
+      setTimeout(() => {
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(url);
+      }, 100);
+
+      toast.success('Notebook exported');
+    } catch (error) {
+      console.error('Error exporting notebook:', error);
+      toast.error(
+        error.response?.data?.error || 'Failed to export notebook'
+      );
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Download model as joblib zip
+  // -------------------------------------------------------------------------
+  const downloadModel = async (modelId) => {
+    try {
+      const model = models.find(m => m.id === modelId);
+      if (!model) throw new Error('Model not found');
+      
+      let name = model.name || 'model';
+      name = name.split(' ').join('-');
+
+      const response = await axios.get(`${API_URL}/file/download-model/${modelId}/`, {
+        responseType: 'blob',
         headers: {
-          'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${accessToken}`
         }
       });
+
+      let filename = `${name}.zip`;
       
-      if (response.status === 204) {
-        setModels(models.filter(model => model.id !== modelId));
-        toast.success('Model deleted successfully');
-      } else {
-        throw new Error('Unexpected response from server');
-      }
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      
+      setTimeout(() => {
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(url);
+      }, 100);
+      
     } catch (error) {
-      console.error('Error deleting model:', error);
-      const errorMessage = error.response?.data?.error || 
-                          error.response?.data?.message || 
-                          'Failed to delete model. Please try again.';
-      toast.error(errorMessage);
+      console.error('Error downloading model:', error);
+      toast.error(error.response?.data?.error || 'Failed to download model. Please try again.');
     }
-  }
-};
+  };
 
-
-// Update getModelFeatures to initialize input types and categorical options
-const getModelFeatures = async (modelId) => {
-  try {
-    const model = models.find(model => model.id === modelId);
-    if (!model) throw new Error('Model not found');
-
-    // Initialize inputs, types, and categorical options
-    const inputs = {};
-    const types = {};
-    const categoricalOptions = {};
-
-    model.features.forEach(feature => {
-      const featureName = typeof feature === 'string' ? feature : feature.name;
-      inputs[featureName] = '';
-      types[featureName] = model.feature_types?.[featureName] || 'float';
-      
-      // Store categorical options if they exist
-      if (model.categorical_values?.[featureName]) {
-        categoricalOptions[featureName] = model.categorical_values[featureName];
+  // -------------------------------------------------------------------------
+  // Delete Model
+  // -------------------------------------------------------------------------
+  const deleteModel = async (modelId) => {
+    if (typeof modelId !== 'number') {
+      toast.error('Invalid model ID');
+      return;
+    }
+    if (window.confirm('Are you sure you want to permanently delete this model?')) {
+      try {
+        const response = await axios.delete(`${API_URL}/file/saved-model/${modelId}/`, {
+          headers: {
+            'Authorization': `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          }
+        });
+        
+        if (response.status === 204) {
+          setModels(models.filter(model => model.id !== modelId));
+          toast.success('Model deleted successfully');
+        } else {
+          throw new Error('Unexpected response from server');
+        }
+      } catch (error) {
+        console.error('Error deleting model:', error);
+        const errorMessage = error.response?.data?.error || 
+                            error.response?.data?.message || 
+                            'Failed to delete model. Please try again.';
+        toast.error(errorMessage);
       }
-    });
+    }
+  };
 
-    setSelectedModel({
-      ...model,
-      features: Array.isArray(model.features) ? model.features : []
-    });
+  // -------------------------------------------------------------------------
+  // Load model features for prediction
+  // -------------------------------------------------------------------------
+  const getModelFeatures = async (modelId) => {
+    try {
+      const model = models.find(model => model.id === modelId);
+      if (!model) throw new Error('Model not found');
 
-    setPredictionInputs(inputs);
-    setInputTypes(types);
-    setCategoricalOptions(categoricalOptions); // Add this state
-    setPredictionResult(null);
+      const inputs = {};
+      const types = {};
+      const categoricalOptions = {};
 
-  } catch (error) {
-    console.error('Error fetching model features:', error);
-    toast.error('Failed to load model details');
-  }
-};
+      model.features.forEach(feature => {
+        const featureName = typeof feature === 'string' ? feature : feature.name;
+        inputs[featureName] = '';
+        types[featureName] = model.feature_types?.[featureName] || 'float';
+        
+        if (model.categorical_values?.[featureName]) {
+          categoricalOptions[featureName] = model.categorical_values[featureName];
+        }
+      });
 
-  // Handle prediction input change
+      setSelectedModel({
+        ...model,
+        features: Array.isArray(model.features) ? model.features : []
+      });
+
+      setPredictionInputs(inputs);
+      setInputTypes(types);
+      setCategoricalOptions(categoricalOptions);
+      setPredictionResult(null);
+
+    } catch (error) {
+      console.error('Error fetching model features:', error);
+      toast.error('Failed to load model details');
+    }
+  };
+
   const handleInputChange = (featureName, value) => {
     setPredictionInputs(prev => ({
       ...prev,
       [featureName]: value
     }));
   };
-const makePrediction = async () => {
-  try {
-    // 1. Prepare the input data in the exact order of model features
-    const orderedInputs = {};
-    const orderedColumns = selectedModel.features.map(f => typeof f === 'string' ? f : f.name);
-    
-    // Ensure we have values for all expected features
-    orderedColumns.forEach(col => {
-      if (predictionInputs[col] === undefined) {
-        throw new Error(`Missing value for feature: ${col}`);
-      }
-      orderedInputs[col] = predictionInputs[col];
-    });
 
-    // 2. Send the data
-    const response = await axios.post(
-      `${API_URL}/file/predict/${selectedModel.id}/`,
-      { 
-        inputs: orderedInputs  // Send as dictionary
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
+  const makePrediction = async () => {
+    try {
+      const orderedColumns = selectedModel.features.map(f => typeof f === 'string' ? f : f.name);
+      
+      const missingFields = orderedColumns.filter(col => {
+        const value = predictionInputs[col];
+        return !value || value === '' || value === undefined || value === null;
+      });
+      
+      if (missingFields.length > 0) {
+        toast.error(`Please fill in: ${missingFields.join(', ')}`);
+        return;
+      }
+
+      const orderedInputs = {};
+      
+      orderedColumns.forEach(col => {
+        if (predictionInputs[col] === undefined) {
+          throw new Error(`Missing value for feature: ${col}`);
         }
+        orderedInputs[col] = predictionInputs[col];
+      });
+
+      const response = await axios.post(
+        `${API_URL}/file/predict/${selectedModel.id}/`,
+        { inputs: orderedInputs },
+        {
+          headers: {
+            'Authorization': `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          }
+        }
+      );
+      
+      setPredictionResult(response.data.prediction);
+
+    } catch (error) {
+      let errorMessage = 'Failed to make prediction';
+      
+      if (error.response) {
+        errorMessage = error.response.data?.error || 
+                      error.response.data?.message || 
+                      JSON.stringify(error.response.data);
+      } else if (error.request) {
+        errorMessage = "No response received from server";
+      } else {
+        errorMessage = error.message;
       }
-    );
-    
-    // 3. Handle response
-    setPredictionResult(response.data.prediction);
 
-  } catch (error) {
-    // 4. Enhanced error handling
-    let errorMessage = 'Failed to make prediction';
-    
-    if (error.response) {
-      errorMessage = error.response.data?.error || 
-                    error.response.data?.message || 
-                    JSON.stringify(error.response.data);
-    } else if (error.request) {
-      errorMessage = "No response received from server";
-    } else {
-      errorMessage = error.message;
+      console.error('Prediction error:', {
+        error: error.message,
+        response: error.response?.data,
+        config: error.config
+      });
+
+      toast.error(`Prediction failed: ${errorMessage}`);
     }
+  };
 
-    console.error('Prediction error:', {
-      error: error.message,
-      response: error.response?.data,
-      config: error.config
-    });
-
-    toast.error(`Prediction failed: ${errorMessage}`);
-  }
-};
-
-
+  // -------------------------------------------------------------------------
   // Loading state
+  // -------------------------------------------------------------------------
   if (loading) {
     return (
       <>
@@ -260,7 +377,9 @@ const makePrediction = async () => {
     );
   }
 
+  // -------------------------------------------------------------------------
   // Error state
+  // -------------------------------------------------------------------------
   if (error) {
     return (
       <>
@@ -290,8 +409,13 @@ const makePrediction = async () => {
     );
   }
 
-  // Model detail view
+  // -------------------------------------------------------------------------
+  // Model detail view (prediction form)
+  // -------------------------------------------------------------------------
   if (selectedModel) {
+    const isClassification = selectedModel.problem_type === 'classification';
+    const accuracyInfo = formatAccuracy(selectedModel.accuracy, selectedModel.problem_type);
+    
     return (
       <>
         <Navbar />
@@ -306,17 +430,18 @@ const makePrediction = async () => {
             
             <div className="bg-white shadow rounded-lg overflow-hidden">
               <div className="px-6 py-5 border-b border-gray-200">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-3">
                   <div>
                     <h2 className="text-2xl font-semibold text-gray-900">{selectedModel.name}</h2>
                     <p className="mt-1 text-sm text-gray-500">
                       {selectedModel.algorithm} • Created on {new Date(selectedModel.created_at).toLocaleDateString()}
                     </p>
                   </div>
-                  {selectedModel.accuracy && (
+                  {selectedModel.accuracy !== undefined && selectedModel.accuracy !== null && (
                     <div className="bg-blue-50 px-3 py-1 rounded-full">
-                      <span className="text-blue-800 font-medium">
-                        Accuracy: {(selectedModel.accuracy)}%
+                      <span className="text-gray-500">{isClassification ? 'Accuracy' : 'R² Score'}</span>
+                      <span className="text-blue-800 font-medium ml-1">
+                        {accuracyInfo.display}
                       </span>
                     </div>
                   )}
@@ -375,7 +500,6 @@ const makePrediction = async () => {
                   <div className="pt-2">
                     <button
                       onClick={makePrediction}
-                      // disabled={Object.values(predictionInputs).some(val => val === '')}
                       className="inline-flex justify-center py-2 px-4 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed hover:cursor-pointer"
                     >
                       Predict
@@ -400,7 +524,9 @@ const makePrediction = async () => {
     );
   }
 
+  // -------------------------------------------------------------------------
   // Main view with model cards
+  // -------------------------------------------------------------------------
   return (
     <>
       <Toaster richColors position="top-right" />
@@ -422,7 +548,7 @@ const makePrediction = async () => {
             </Link>
           </div>
 
-          {/* Add Search and Filter UI */}
+          {/* Search and Filter UI */}
           <div className="mb-6 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -480,36 +606,89 @@ const makePrediction = async () => {
                   ? JSON.parse(model.config) 
                   : model.config || {};
                 
+                const isClassification = model.problem_type === 'classification';
+                const accuracyInfo = formatAccuracy(model.accuracy, model.problem_type);
+                const isBusy = busyModelId === model.id;
+
+                // Feature-type counts for the footer
+                const featureTypeCounts = (() => {
+                  const types = Object.values(model.feature_types || {});
+                  const num = types.filter(t => t === 'numerical').length;
+                  const cat = types.filter(t => t === 'categorical').length;
+                  return { num, cat };
+                })();
+
+                // Split display (train / test percentages) — reads from
+                // the flattened serializer field `model.test_size`.
+                const splitDisplay = (() => {
+                  const ts = model.test_size;
+                  if (ts === undefined || ts === null || isNaN(ts)) return null;
+                  const testPct = Math.round(ts * 100);
+                  const trainPct = 100 - testPct;
+                  return `${trainPct} / ${testPct}`;
+                })();
+
+                // Only show hyperparameters that have meaningful values
+                const visibleParams = Object.entries(model.parameters || {}).filter(
+                  ([, v]) => v !== '' && v !== null && v !== undefined
+                );
+
                 return (
-                  <div key={`model-${model.id}`} className="bg-white rounded-xl shadow-lg overflow-hidden border border-gray-100 hover:shadow-xl transition-shadow duration-300">
+                  <div
+                    key={`model-${model.id}`}
+                    className="bg-white rounded-xl shadow-lg overflow-hidden border border-gray-100 hover:shadow-xl transition-shadow duration-300"
+                  >
                     <div className="p-6">
-                      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-3 mb-3">
-                            <h3 className="text-xl font-bold text-gray-900">
+                      <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+                        <div className="flex-1 min-w-0">
+                          {/* Header */}
+                          <div className="flex items-center gap-3 mb-4 flex-wrap">
+                            <h3 className="text-xl font-bold text-gray-900 truncate">
                               {config.name || model.name || 'Untitled Model'}
                             </h3>
-                            <span className="px-2 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">
+                            <span className="inline-flex items-center px-2.5 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800 whitespace-nowrap">
                               {model.algorithm}
                             </span>
+                            {model.problem_type && (
+                              <span
+                                className={`inline-flex items-center px-2.5 py-1 text-xs font-semibold rounded-full whitespace-nowrap ${
+                                  isClassification
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {model.problem_type}
+                              </span>
+                            )}
                           </div>
-                          
+
+                          {/* Primary metrics */}
                           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
                             <div className="space-y-1">
-                              <div className="text-gray-500">Accuracy</div>
+                              <div className="text-gray-500">
+                                {isClassification ? 'Accuracy' : 'R² Score'}
+                              </div>
                               <div className="flex items-center">
-                                <div className="w-full bg-gray-200 rounded-full h-2.5 mr-2">
-                                  <div 
-                                    className="bg-blue-600 h-2.5 rounded-full" 
-                                    style={{ width: `${model.accuracy}%` }}
-                                  />
-                                </div>
-                                <span className="font-medium text-gray-900">
-                                  {(model.accuracy)}%
-                                </span>
+                                {isClassification ? (
+                                  <>
+                                    <div className="w-full bg-gray-200 rounded-full h-2.5 mr-2">
+                                      <div
+                                        className="bg-blue-600 h-2.5 rounded-full"
+                                        style={{ width: `${accuracyInfo.barValue}%` }}
+                                      />
+                                    </div>
+                                    <span className="font-medium text-gray-900">
+                                      {accuracyInfo.display}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="font-medium text-gray-900">
+                                    {accuracyInfo.display}
+                                  </span>
+                                )}
                               </div>
                             </div>
-                            
+
                             <div className="space-y-1">
                               <div className="text-gray-500">Created</div>
                               <div className="font-medium text-gray-900">
@@ -520,67 +699,158 @@ const makePrediction = async () => {
                                 })}
                               </div>
                             </div>
-                            
+
                             <div className="space-y-1">
                               <div className="text-gray-500">Features</div>
                               <div className="font-medium text-gray-900">
                                 {model.features?.length || 'N/A'}
                               </div>
                             </div>
-                            
+
                             <div className="space-y-1">
                               <div className="text-gray-500">Target</div>
-                              <div className="font-medium text-gray-900">
+                              <div
+                                className="font-medium text-gray-900 truncate"
+                                title={model.target_column}
+                              >
                                 {model.target_column || 'N/A'}
                               </div>
                             </div>
                           </div>
+
+                          {/* Enriched metadata grid */}
+                          <div className="mt-4 pt-4 border-t border-gray-100 grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                            <div className="space-y-1">
+                              <div className="text-gray-500">Encoder</div>
+                              <div className="font-medium text-gray-900">
+                                {model.encoder || '—'}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="text-gray-500">Scaler</div>
+                              <div className="font-medium text-gray-900">
+                                {model.scaler || '—'}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="text-gray-500">Missing Fill</div>
+                              <div className="font-medium text-gray-900 capitalize">
+                                {model.missing_value_strategy || 'mean'}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="text-gray-500">Split (Train / Test)</div>
+                              <div className="font-medium text-gray-900 flex items-center gap-2">
+                                {splitDisplay || '—'}
+                                {model.stratify && (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-green-100 text-green-800">
+                                    stratified
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
                         </div>
-                        
-                        <div className="flex flex-col sm:flex-row md:flex-col lg:flex-row gap-2">
+
+                        {/* Action buttons */}
+                        <div className="flex flex-col gap-2 w-full lg:w-44 lg:ml-4 flex-shrink-0">
                           <button
                             onClick={() => getModelFeatures(model.id)}
-                            className="flex items-center justify-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors gap-2 hover:cursor-pointer"
+                            className="flex items-center justify-start px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors gap-2 hover:cursor-pointer w-full"
                           >
-                            <PlayIcon className="w-4 h-4" />
+                            <PlayIcon className="w-4 h-4 flex-shrink-0" />
                             <span>Predict</span>
                           </button>
                           <button
                             onClick={() => downloadModel(model.id)}
-                            className="flex items-center justify-center px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors gap-2 hover:cursor-pointer"
+                            disabled={isBusy}
+                            className="flex items-center justify-start px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors gap-2 hover:cursor-pointer disabled:opacity-50 w-full"
                           >
-                            <DownloadIcon className="w-4 h-4" />
+                            <DownloadIcon className="w-4 h-4 flex-shrink-0" />
                             <span>Download</span>
                           </button>
                           <button
-                            onClick={() => {
-                              deleteModel(model.id);
-                            }}
-                            className="flex items-center justify-center px-4 py-2 bg-red-50 border border-red-100 text-red-600 rounded-lg hover:bg-red-100 transition-colors gap-2 hover:cursor-pointer"
+                            onClick={() => exportScript(model.id)}
+                            disabled={isBusy}
+                            className="flex items-center justify-start px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors gap-2 hover:cursor-pointer disabled:opacity-50 w-full"
+                            title="Download a standalone .py file that uses this model"
                           >
-                            <DeleteIcon className="w-4 h-4" />
+                            <CodeIcon className="w-4 h-4 flex-shrink-0" />
+                            <span>Export .py</span>
+                          </button>
+                          <button
+                            onClick={() => exportNotebook(model.id)}
+                            disabled={isBusy}
+                            className="flex items-center justify-start px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors gap-2 hover:cursor-pointer disabled:opacity-50 w-full"
+                            title="Download a Jupyter notebook that reproduces the training pipeline"
+                          >
+                            <NotebookIcon className="w-4 h-4 flex-shrink-0" />
+                            <span>Notebook</span>
+                          </button>
+                          <button
+                            onClick={() => deleteModel(model.id)}
+                            className="flex items-center justify-start px-4 py-2 bg-red-50 border border-red-100 text-red-600 rounded-lg hover:bg-red-100 transition-colors gap-2 hover:cursor-pointer w-full"
+                          >
+                            <DeleteIcon className="w-4 h-4 flex-shrink-0" />
                             <span>Delete</span>
                           </button>
                         </div>
                       </div>
                     </div>
-                    
+
+                    {/* Footer with dataset info + hyperparameters */}
                     <div className="bg-gray-50 px-6 py-3 border-t border-gray-100">
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between text-sm">
-                        <div className="text-gray-500">
-                          Model ID: <span className="font-mono text-gray-700">{model.id}</span>
+                        <div className="text-gray-500 flex flex-wrap items-center gap-x-4 gap-y-1">
                           {model.training_time && (
-                            <span className="ml-3">
-                              • Training Time: <span className="font-medium text-gray-700">{model.training_time}s</span>
+                            <span>
+                              Training Time:{' '}
+                              <span className="font-medium text-gray-700">
+                                {model.training_time}s
+                              </span>
+                            </span>
+                          )}
+                          {model.dataset_name && (
+                            <span>
+                              Dataset:{' '}
+                              <span className="font-medium text-gray-700">
+                                {model.dataset_name}
+                              </span>
+                            </span>
+                          )}
+                          {(featureTypeCounts.num > 0 || featureTypeCounts.cat > 0) && (
+                            <span>
+                              Col types:{' '}
+                              <span className="font-medium text-gray-700">
+                                {featureTypeCounts.num} num · {featureTypeCounts.cat} cat
+                              </span>
                             </span>
                           )}
                         </div>
                         {model.problem_type && (
                           <div className="text-gray-500 mt-1 sm:mt-0">
-                            Type: <span className="font-medium text-gray-700 capitalize">{model.problem_type}</span>
+                            Type:{' '}
+                            <span className="font-medium text-gray-700 capitalize">
+                              {model.problem_type}
+                            </span>
                           </div>
                         )}
                       </div>
+
+                      {/* Hyperparameters row */}
+                      {visibleParams.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-gray-200 text-xs text-gray-500 flex flex-wrap gap-x-3 gap-y-1">
+                          <span className="font-medium text-gray-600">Params:</span>
+                          {visibleParams.map(([k, v]) => (
+                            <span key={k} className="font-mono">
+                              {k}={String(v)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

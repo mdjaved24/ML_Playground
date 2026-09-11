@@ -22,5 +22,5 @@ from django.urls import path,include
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('user/', include('backend_app.users.urls')),
-    path('file/', include('backend_app.files.urls')),
+    path('file/', include('backend_app.ml.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

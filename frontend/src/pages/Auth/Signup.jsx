@@ -7,21 +7,20 @@ import axios from 'axios';
 
 function Signup() {
   const [formData, setFormData] = useState({
-  email: '',
-  username: '',
-  first_name: '',
-  last_name: '',
-  password: '',
-  confirm_password: '',
-  secretQuestion1: "",
-  secretAnswer1: "",
-  secretQuestion2: "",
-  secretAnswer2: "",
+    email: '',
+    username: '',
+    first_name: '',
+    last_name: '',
+    password: '',
+    confirm_password: '',
+    secretQuestion1: "",
+    secretAnswer1: "",
+    secretQuestion2: "",
+    secretAnswer2: "",
   });
 
   const API_URL = import.meta.env.VITE_API_URL;
-
-  const navigate = useNavigate();  // initialize the hook
+  const navigate = useNavigate();
 
   const [emailValid, setEmailValid] = useState(false);
   const [passwordStrength, setPasswordStrength] = useState(0);
@@ -29,14 +28,17 @@ function Signup() {
   const [secretQuestions, setSecretQuestions] = useState([]);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
 
-
+  // Fetch secret questions on component mount
   useEffect(() => {
     document.title = 'Signup';
-
-    // Email validation
     getSecretQuestions();
+  }, []);
 
+  // Validation effect
+  useEffect(() => {
+    // Email validation
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     setEmailValid(emailRegex.test(formData.email));
 
@@ -61,70 +63,89 @@ function Signup() {
     }));
   };
 
-  const getSecretQuestions = async () =>{
-    // e.preventDefault();
+  const getSecretQuestions = async () => {
     try {
-      const questions = await axios.get(`${API_URL}/user/secret-questions/`);
-      setSecretQuestions(questions.data);
+      setLoading(true);
+      const response = await axios.get(`${API_URL}/user/secret-questions/`);
+      // The backend returns an array directly
+      const questions = Array.isArray(response.data) ? response.data : [];
+      setSecretQuestions(questions);
     } catch (error) {
-      console.log(error);
+      console.error('Error fetching secret questions:');
+      setSecretQuestions([]);
+    } finally {
+      setLoading(false);
     }
-  }
-  
-  useEffect(() => {
-    getSecretQuestions();
-}, []);
-
-// Handler when user selects a question from dropdown for index i
-const handleQuestionChange = (index, questionId) => {
-  const updatedAnswers = [...secretAnswers];
-  updatedAnswers[index].question_id = Number(questionId); // convert to number
-  setSecretAnswers(updatedAnswers);
-};
-
-// Handler when user types answer for index i
-const handleAnswerChange = (index, answer) => {
-  const updatedAnswers = [...secretAnswers];
-  updatedAnswers[index].answer = answer;
-  setSecretAnswers(updatedAnswers);
-};
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!emailValid || passwordStrength < 3 || !passwordMatch) return;
-const secret_answers = [
-    {
-      question_id: parseInt(formData.secretQuestion1),
-      answer: formData.secretAnswer1.trim(),
-    },
-    {
-      question_id: parseInt(formData.secretQuestion2),
-      answer: formData.secretAnswer2.trim(),
-    },
-  ];
+    
+    if (!emailValid || passwordStrength < 3 || !passwordMatch) {
+      return;
+    }
 
-  const payload = {
-    email: formData.email,
-    username: formData.username,
-    first_name: formData.first_name,
-    last_name: formData.last_name,
-    password: formData.password,
-    confirm_password: formData.confirm_password, 
-    secret_answers, 
-  };
+    // Validate that questions are selected
+    if (!formData.secretQuestion1 || !formData.secretQuestion2) {
+      alert('Please select both security questions');
+      return;
+    }
+
+    const secret_answers = [
+      {
+        question_id: parseInt(formData.secretQuestion1),
+        answer: formData.secretAnswer1.trim(),
+      },
+      {
+        question_id: parseInt(formData.secretQuestion2),
+        answer: formData.secretAnswer2.trim(),
+      },
+    ];
+
+    const payload = {
+      email: formData.email,
+      username: formData.username,
+      first_name: formData.first_name,
+      last_name: formData.last_name,
+      password: formData.password,
+      confirm_password: formData.confirm_password,
+      secret_answers,
+    };
 
     try {
-      const response = await axios.post(`${API_URL}/user/register/`,payload);
-      if(response.status === 200 || response.status === 201){
-        navigate('/home');
+      setLoading(true);
+      const response = await axios.post(`${API_URL}/user/register/`, payload);
+      
+      if (response.status === 200 || response.status === 201) {
         localStorage.setItem('access', response.data.access);
         localStorage.setItem('refresh', response.data.refresh);
+        navigate('/home');
       }
-    setShowConfirmPassword(false);
-    setShowPassword(false);
-
     } catch (error) {
-      console.log(error);
+      console.error('Registration error:', error);
+      
+      if (error.response) {
+        console.error('Server response:', error.response.data);
+        
+        // Handle specific error cases
+        if (error.response.data.email) {
+          alert('Email already registered. Please use a different email.');
+        } else if (error.response.data.username) {
+          alert('Username already taken. Please choose a different username.');
+        } else {
+          // Show detailed error if available
+          const errorMsg = typeof error.response.data === 'string' 
+            ? error.response.data 
+            : JSON.stringify(error.response.data);
+          alert(`Registration failed: ${errorMsg}`);
+        }
+      } else if (error.request) {
+        alert('Unable to connect to server. Please check your network connection.');
+      } else {
+        alert('An unexpected error occurred. Please try again.');
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -133,6 +154,22 @@ const secret_answers = [
     if (passwordStrength <= 2) return 'bg-red-500';
     if (passwordStrength === 3) return 'bg-yellow-500';
     if (passwordStrength >= 4) return 'bg-green-500';
+  };
+
+  // Get available questions for the dropdown
+  const getAvailableQuestions = (currentSelectId) => {
+    if (!Array.isArray(secretQuestions) || secretQuestions.length === 0) return [];
+    
+    if (currentSelectId === 'secretQuestion2') {
+      // For question 2, exclude question 1's selection if it exists
+      const selectedQ1 = parseInt(formData.secretQuestion1);
+      if (selectedQ1 && !isNaN(selectedQ1)) {
+        return secretQuestions.filter(q => q.id !== selectedQ1);
+      }
+      // If question 1 is not selected yet, show all questions
+      return secretQuestions;
+    }
+    return secretQuestions;
   };
 
   return (
@@ -153,8 +190,7 @@ const secret_answers = [
 
       {/* Main Content */}
       <main className="flex-grow flex items-center justify-center py-8 px-4 sm:px-6 lg:px-8">
-        <div className="w-full max-w-4xl"> {/* Increased width */}
-          {/* Styled Form Box */}
+        <div className="w-full max-w-4xl">
           <div className="bg-white rounded-xl shadow-xl overflow-hidden border border-[var(--color-gray-200)]">
             {/* Form Header */}
             <div className="bg-gradient-to-r from-[var(--color-primary-600)] to-[var(--color-accent-500)] p-6 text-center">
@@ -166,10 +202,10 @@ const secret_answers = [
               </p>
             </div>
 
-            {/* Form Body - Two Column Layout */}
+            {/* Form Body */}
             <div className="p-6 sm:p-8">
               <form className="space-y-4" onSubmit={handleSubmit}>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8"> {/* Two column layout */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                   {/* Left Column */}
                   <div className="space-y-4">
                     {/* Personal Info */}
@@ -187,7 +223,7 @@ const secret_answers = [
                             name="first_name"
                             type="text"
                             required
-                            value={formData.first_name.trim()}
+                            value={formData.first_name}
                             onChange={handleChange}
                             className="block w-full px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
                             placeholder="John"
@@ -202,7 +238,7 @@ const secret_answers = [
                             name="last_name"
                             type="text"
                             required
-                            value={formData.last_name.trim()}
+                            value={formData.last_name}
                             onChange={handleChange}
                             className="block w-full px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
                             placeholder="Doe"
@@ -232,7 +268,7 @@ const secret_answers = [
                               name="username"
                               type="text"
                               required
-                              value={formData.username.trim()}
+                              value={formData.username}
                               onChange={handleChange}
                               className="block w-full pl-10 pr-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
                               placeholder="johndoe"
@@ -256,7 +292,7 @@ const secret_answers = [
                               type="email"
                               autoComplete="email"
                               required
-                              value={formData.email.trim()}
+                              value={formData.email}
                               onChange={handleChange}
                               className={`block w-full pl-10 pr-3 py-2 border ${emailValid || !formData.email ? 'border-[var(--color-gray-300)]' : 'border-red-300'} rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm`}
                               placeholder="you@example.com"
@@ -283,28 +319,28 @@ const secret_answers = [
                             Password
                           </label>
                           <div className="relative">
-                          <input
-                            id="password"
-                            name="password"
-                            type={showPassword ? "text" : "password"}
-                            required
-                            value={formData.password.trim()}
-                            onChange={handleChange}
-                            className="block w-full px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
-                            placeholder="••••••••"
-                          />
-                          <button
-                            type="button"
-                            className="absolute inset-y-0 right-0 pr-3 flex items-center hover:cursor-pointer"
-                            onClick={() => setShowPassword(!showPassword)}
+                            <input
+                              id="password"
+                              name="password"
+                              type={showPassword ? "text" : "password"}
+                              required
+                              value={formData.password}
+                              onChange={handleChange}
+                              className="block w-full px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
+                              placeholder="••••••••"
+                            />
+                            <button
+                              type="button"
+                              className="absolute inset-y-0 right-0 pr-3 flex items-center hover:cursor-pointer"
+                              onClick={() => setShowPassword(!showPassword)}
                             >
-                            {showPassword ? (
-                            <EyeSlashIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
-                            ) : (
-                            <EyeIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
-                            )}
+                              {showPassword ? (
+                                <EyeSlashIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
+                              ) : (
+                                <EyeIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
+                              )}
                             </button>
-                            </div>
+                          </div>
                           {formData.password && (
                             <div className="mt-2">
                               <div className="flex items-center mb-1">
@@ -332,28 +368,28 @@ const secret_answers = [
                             Confirm Password
                           </label>
                           <div className="relative">
-                          <input
-                            id="confirm_password"
-                            name="confirm_password"
-                            type={showConfirmPassword ? "text" : "password"}
-                            required
-                            value={formData.confirm_password.trim()}
-                            onChange={handleChange}
-                            className={`block w-full px-3 py-2 border ${passwordMatch ? 'border-[var(--color-gray-300)]' : 'border-red-300'} rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm`}
-                            placeholder="••••••••"
-                          />
-                          <button
-                          type="button"
-                          className="absolute inset-y-0 right-0 pr-3 flex items-center hover:cursor-pointer"
-                          onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        >
-                          {showConfirmPassword ? (
-                            <EyeSlashIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
-                          ) : (
-                            <EyeIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
-                          )}
-                        </button>
-                        </div>
+                            <input
+                              id="confirm_password"
+                              name="confirm_password"
+                              type={showConfirmPassword ? "text" : "password"}
+                              required
+                              value={formData.confirm_password}
+                              onChange={handleChange}
+                              className={`block w-full px-3 py-2 border ${passwordMatch ? 'border-[var(--color-gray-300)]' : 'border-red-300'} rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm`}
+                              placeholder="••••••••"
+                            />
+                            <button
+                              type="button"
+                              className="absolute inset-y-0 right-0 pr-3 flex items-center hover:cursor-pointer"
+                              onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                            >
+                              {showConfirmPassword ? (
+                                <EyeSlashIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
+                              ) : (
+                                <EyeIcon className="h-5 w-5 text-[var(--color-gray-400)]" />
+                              )}
+                            </button>
+                          </div>
                           {!passwordMatch && formData.confirm_password && (
                             <p className="mt-1 text-sm text-red-600">Passwords don't match</p>
                           )}
@@ -368,29 +404,36 @@ const secret_answers = [
                           Security Question 1
                         </label>
                         <select
-                            id="secretQuestion1"
-                            name="secretQuestion1"
-                            required
-                            value={formData.secretQuestion1}
-                            onChange={handleChange}
-                            className="block w-full px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
-                          >
-                            <option value="">Select a question</option>
-                            {Array.isArray(secretQuestions) &&
-                              secretQuestions.map((q) => (
-                                <option key={q.id} value={q.id}>
-                                  {q.question}
-                                </option>
-                              ))}
+                          id="secretQuestion1"
+                          name="secretQuestion1"
+                          required
+                          value={formData.secretQuestion1}
+                          onChange={handleChange}
+                          className="block w-full px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
+                          disabled={loading}
+                        >
+                          <option value="">Select a question</option>
+                          {Array.isArray(secretQuestions) && secretQuestions.length > 0 ? (
+                            secretQuestions.map((q) => (
+                              <option key={q.id} value={q.id}>
+                                {q.question}
+                              </option>
+                            ))
+                          ) : (
+                            <option value="" disabled>
+                              {loading ? 'Loading questions...' : 'No questions available'}
+                            </option>
+                          )}
                         </select>
                         <input
                           type="text"
                           name="secretAnswer1"
                           required
-                          value={formData.secretAnswer1.trim()}
+                          value={formData.secretAnswer1}
                           onChange={handleChange}
                           className="block w-full mt-2 px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
                           placeholder="Your answer"
+                          disabled={loading}
                         />
                       </div>
 
@@ -405,20 +448,30 @@ const secret_answers = [
                           value={formData.secretQuestion2}
                           onChange={handleChange}
                           className="block w-full px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
+                          disabled={loading}
                         >
                           <option value="">Select a question</option>
-                          {secretQuestions.filter(q => q !== formData.secretQuestion1).map((ques) => (
-                            <option key={`2-${ques.id}`} value={ques.id}>{ques.question}</option>
-                          ))}
+                          {Array.isArray(secretQuestions) && secretQuestions.length > 0 ? (
+                            getAvailableQuestions('secretQuestion2').map((q) => (
+                              <option key={q.id} value={q.id}>
+                                {q.question}
+                              </option>
+                            ))
+                          ) : (
+                            <option value="" disabled>
+                              {loading ? 'Loading questions...' : 'No questions available'}
+                            </option>
+                          )}
                         </select>
                         <input
                           type="text"
                           name="secretAnswer2"
                           required
-                          value={formData.secretAnswer2.trim()}
+                          value={formData.secretAnswer2}
                           onChange={handleChange}
                           className="block w-full mt-2 px-3 py-2 border border-[var(--color-gray-300)] rounded-md focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm"
                           placeholder="Your answer"
+                          disabled={loading}
                         />
                       </div>
                     </div>
@@ -429,10 +482,10 @@ const secret_answers = [
                 <div className="pt-4">
                   <button
                     type="submit"
-                    disabled={!emailValid || passwordStrength < 3 || !passwordMatch}
-                    className={`w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-gradient-to-r from-[var(--color-primary-600)] to-[var(--color-accent-500)] hover:from-[var(--color-primary-700)] hover:to-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[var(--color-primary-500)] hover:cursor-pointer transition ${(!emailValid || passwordStrength < 3 || !passwordMatch) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    disabled={!emailValid || passwordStrength < 3 || !passwordMatch || loading}
+                    className={`w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-gradient-to-r from-[var(--color-primary-600)] to-[var(--color-accent-500)] hover:from-[var(--color-primary-700)] hover:to-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[var(--color-primary-500)] hover:cursor-pointer transition ${(!emailValid || passwordStrength < 3 || !passwordMatch || loading) ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
-                    Create Account
+                    {loading ? 'Creating Account...' : 'Create Account'}
                   </button>
                 </div>
               </form>

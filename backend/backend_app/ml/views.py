@@ -21,22 +21,22 @@ from django.http import HttpResponse
 from django.conf import settings
 from django.core.files.base import ContentFile
 import uuid
-from django.db.models import Avg, Count, Case, When, Value, CharField
+from django.db.models import F, Avg, Count, Case, FloatField, When, Value, CharField
 from sklearn import logger
-from storages.backends.s3boto3 import S3Boto3Storage
 from django.core.files.base import ContentFile
 import io
 
 from backend_app.models import UploadedDataset, ModelConfig, SavedModel
-from backend_app.files.serializers import (
+from backend_app.ml.serializers import (
     UploadFileSerializer, 
     ModelConfigSerializer, 
     SaveModelSerializer, 
     PredictionSerializer, 
     DatasetPreviewSerializer
 )
-from backend_app.files.utils import read_file, preprocess_and_train, load_model_and_predict
-from backend_app.files.permissions import IsCreatedUser
+from backend_app.ml.utils import read_file, preprocess_and_train, load_model_and_predict
+from backend_app.ml.permissions import IsCreatedUser
+from backend_app.ml.script_generator import build_script
 
 import pandas as pd
 import joblib
@@ -78,6 +78,7 @@ class UploadFileView(APIView):
 
 
 class DatasetPreviewAPI(APIView):
+    permission_classes=[IsAuthenticated]
     """
     API endpoint for previewing dataset contents before processing.
     
@@ -125,7 +126,20 @@ class DatasetPreviewAPI(APIView):
             
             # Generate statistics
             try:
-                stats = df.describe()
+                desc = df.describe()
+                stats = {
+                    col: [
+                        desc.loc['count', col],
+                        desc.loc['mean', col],
+                        desc.loc['std', col],
+                        desc.loc['min', col],
+                        desc.loc['25%', col],
+                        desc.loc['50%', col],
+                        desc.loc['75%', col],
+                        desc.loc['max', col],
+                    ]
+                    for col in desc.columns
+                }
             except Exception as e:
                 stats = {"error": f"Could not generate stats: {str(e)}"}
 
@@ -186,8 +200,6 @@ class ModelTrainigView(APIView):
                 return Response({"error": "No file uploaded"}, status=400)
 
             dataset = request.FILES['dataset']
-            print(dataset)
-            print(pd.read_csv(dataset).head())
             name = request.data.get('name')
 
             lst = name.split()
@@ -288,6 +300,17 @@ class ModelTrainigView(APIView):
                         "error": f"Target column '{config['target_column']}' not found in dataset"
                     }, status=400)
 
+                CLASSIFICATION_MODELS = {
+                    'LogisticRegression', 'KNeighborsClassifier', 'DecisionTreeClassifier',
+                    'RandomForestClassifier', 'SVC'
+                }
+
+                derived_problem_type = (
+                    'classification' if config['model_type'] in CLASSIFICATION_MODELS
+                    else 'regression'
+                )
+                config['problem_type'] = derived_problem_type
+
                 # 7. Train the model
                 feature_types, categorical_values, training_time, model, feature_encoder, scaler, target_encoder, accuracy = preprocess_and_train(
                     df,
@@ -300,6 +323,7 @@ class ModelTrainigView(APIView):
                         'random_state': int(config['random_state']),
                         'model_type': config['model_type'],
                         'stratify': config.get('stratify', False),
+                        'missing_value_strategy': config.get('missing_value_strategy', 'mean'),
                         'problem_type': config.get('problem_type'),
                         "parameters": clean_parameters(config.get("parameters", {}))
                     }
@@ -339,6 +363,7 @@ class ModelTrainigView(APIView):
                         'test_size': config['test_size'],
                         'random_state': config['random_state'],
                         'stratify': config.get('stratify', False),
+                        'missing_value_strategy': config.get('missing_value_strategy', 'mean'),
                         'parameters': config.get('parameters', {}),
                         'problem_type': config.get('problem_type', ''),
                         'accuracy': accuracy
@@ -402,23 +427,26 @@ class SaveModelView(APIView):
 
         config = request.data.get('config')
         dataset = request.data.get('dataset')
-
         name = request.data.get('name')
-        lst = name.split()
-        lst1 = []
-        for i in lst:
-            i = i.capitalize()
-            lst1.append(i)
-            
-        save_name = ' '.join(lst1)
+        accuracy = request.data.get('accuracy')  # This should be a numeric value now
 
-        accuracy = request.data.get('accuracy')
-
+        # Parse config if it's a string
         try:
             if isinstance(config, str):
                 config = json.loads(config)
         except Exception as e:
             return Response({'error': f'Invalid config format: {str(e)}'}, status=400)
+
+        # Format name
+        if name:
+            lst = name.split()
+            lst1 = []
+            for i in lst:
+                i = i.capitalize()
+                lst1.append(i)
+            save_name = ' '.join(lst1)
+        else:
+            save_name = 'Untitled Model'
 
         # Retrieve objects from cache
         try:
@@ -456,11 +484,11 @@ class SaveModelView(APIView):
         encoder_file_content = None
         if encoder:
             try:
-                    encoder_file_name = f'{name}_encoder_{uuid.uuid4().hex[:8]}.joblib'
-                    buffer = io.BytesIO()
-                    joblib.dump(encoder, buffer)
-                    buffer.seek(0)
-                    encoder_file_content = ContentFile(buffer.getvalue(), name=encoder_file_name)
+                encoder_file_name = f'{name}_encoder_{uuid.uuid4().hex[:8]}.joblib'
+                buffer = io.BytesIO()
+                joblib.dump(encoder, buffer)
+                buffer.seek(0)
+                encoder_file_content = ContentFile(buffer.getvalue(), name=encoder_file_name)
             except Exception as e:
                 return Response(
                     {'error': f'Error saving encoder: {str(e)}'},
@@ -499,21 +527,36 @@ class SaveModelView(APIView):
             
         # Calculate accuracy value based on problem type
         accuracy_val = 0.0
-        if config.get('problem_type') == 'regression':
-            r2_score = accuracy.get('r2_score') if accuracy else None
-            try:
-                accuracy_val = float(r2_score) if r2_score is not None else 0.0
-            except (TypeError, ValueError):
-                accuracy_val = 0.0
-        else:
-            if isinstance(accuracy, dict):
-                accuracy_val = accuracy.get('accuracy_score', 0.0)
-            try:
-                accuracy_val = float(accuracy_val)
-            except (TypeError, ValueError):
-                return Response({"error": "Invalid accuracy value"}, status=400)
         
-        accuracy_val = round(accuracy_val * 100, 2)
+        try:
+            problem_type = config.get('problem_type', '')
+
+            if isinstance(accuracy, (int, float)):
+                accuracy_val = float(accuracy)
+            elif isinstance(accuracy, str):
+                try:
+                    accuracy_val = float(accuracy)
+                except (TypeError, ValueError):
+                    accuracy_val = 0.0
+            elif isinstance(accuracy, dict):
+                # Fallback: try to extract from dict
+                if problem_type == 'regression':
+                    accuracy_val = float(accuracy.get('r2_score', 0.0))
+                else:
+                    accuracy_val = float(accuracy.get('accuracy_score', 0.0))
+            else:
+                accuracy_val = 0.0
+                
+            # Ensure classification accuracy is between 0 and 1
+            accuracy_val = round(accuracy_val, 4)
+            if problem_type != 'regression':
+                accuracy_val = max(0.0, min(1.0, accuracy_val))
+                
+        except Exception as e:
+            return Response(
+                {'error': f'Error processing accuracy value: {str(e)}'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         # Save the model config
         try:
@@ -521,22 +564,26 @@ class SaveModelView(APIView):
                 dataset_id=dataset,
                 user=request.user,
                 model_type=config.get('model_type'),
-                features=config.get('features'),
-                feature_types=config.get('feature_types'),
-                categorical_values=config.get('categorical_values'),
-                training_time=config.get('training_time'),
+                features=config.get('features', []),
+                feature_types=config.get('feature_types', {}),
+                categorical_values=config.get('categorical_values', {}),
+                training_time=config.get('training_time', 0),
                 target_column=config.get('target_column'),
                 encoder=config.get('encoder'),
                 scaler=config.get('scaler'),
-                test_size=float(config.get('test_size')),
-                random_state=config.get('random_state'),
-                stratify=config.get('stratify'),
+                test_size=float(config.get('test_size', 0.25)),
+                random_state=config.get('random_state', 42),
+                stratify=config.get('stratify', False),
+                missing_value_strategy=config.get('missing_value_strategy', 'mean'),
                 accuracy=accuracy_val,
                 parameters=config.get("parameters", {}),
-                problem_type=config.get("problem_type", "")
+                problem_type=problem_type
             )
         except Exception as e:
-            return Response({"error": f"Failed to save model config: {str(e)}"}, status=500)
+            return Response(
+                {'error': f'Failed to save model config: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
         # Prepare data for serializer
         data = {
@@ -544,7 +591,7 @@ class SaveModelView(APIView):
             "user": request.user.id,
             "dataset": dataset,
             "algorithm": config_obj.model_type,
-            "accuracy": config_obj.accuracy,
+            "accuracy": accuracy_val,
             "config": config_obj.id,
             "model_file": model_file_content,
             "encoder_file": encoder_file_content,
@@ -556,7 +603,7 @@ class SaveModelView(APIView):
         serializer = SaveModelSerializer(data=data)
         if serializer.is_valid():
             try:
-                serializer.save()
+                saved_model = serializer.save()
                 return Response(serializer.data, status=status.HTTP_201_CREATED)
             except Exception as e:
                 return Response(
@@ -564,8 +611,12 @@ class SaveModelView(APIView):
                     status=status.HTTP_500_INTERNAL_SERVER_ERROR
                 )
         
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
+        # Return detailed validation errors
+        return Response(
+            {'error': 'Validation failed', 'details': serializer.errors}, 
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
 
     def get(self, request):
         """
@@ -834,6 +885,87 @@ class ModelDownloadView(APIView):
             return Response({"error": f"Download failed: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+class ExportScriptView(APIView):
+    """
+    API endpoint that returns a self-contained .py inference script
+    for a saved model.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        try:
+            saved_model = SavedModel.objects.select_related('config').get(
+                pk=pk, user=request.user
+            )
+        except SavedModel.DoesNotExist:
+            return Response(
+                {"error": "Model not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            from backend_app.ml.script_generator import build_script
+            source = build_script(saved_model)
+        except Exception as e:
+            return Response(
+                {"error": f"Failed to generate script: {str(e)}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        # Sanitize model name into a safe filename
+        safe_name = slugify(saved_model.name or "model") or "model"
+        filename = f"{safe_name}_predict.py"
+
+        response = HttpResponse(source, content_type="text/x-python")
+        response['Content-Disposition'] = (
+            f"attachment; "
+            f"filename*=UTF-8''{quote(filename)};"
+            f'filename="{filename}"'
+        )
+        return response
+
+
+class ExportNotebookView(APIView):
+    """
+    API endpoint returning a Jupyter notebook that reproduces the
+    training pipeline for a saved model.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        try:
+            saved_model = SavedModel.objects.select_related('config', 'dataset').get(
+                pk=pk, user=request.user
+            )
+        except SavedModel.DoesNotExist:
+            return Response(
+                {"error": "Model not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            from backend_app.ml.notebook_generator import notebook_to_bytes
+            nb_bytes = notebook_to_bytes(saved_model)
+        except Exception as e:
+            return Response(
+                {"error": f"Failed to generate notebook: {str(e)}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        safe_name = slugify(saved_model.name or "model") or "model"
+        filename = f"{safe_name}.ipynb"
+
+        response = HttpResponse(
+            nb_bytes,
+            content_type="application/x-ipynb+json",
+        )
+        response['Content-Disposition'] = (
+            f"attachment; "
+            f"filename*=UTF-8''{quote(filename)};"
+            f'filename="{filename}"'
+        )
+        return response
+    
 class DashboardStats(APIView):
     """
     API endpoint for retrieving dashboard statistics about user's models.
@@ -843,10 +975,10 @@ class DashboardStats(APIView):
     def get(self, request):
         """
         Retrieve statistics about the authenticated user's models.
-        
+
         Args:
             request: Django request object
-            
+
         Returns:
             Response: Statistics including counts, averages, and distributions
         """
@@ -856,41 +988,85 @@ class DashboardStats(APIView):
 
         accuracy_stats = queryset.aggregate(
             avg_accuracy=Avg('accuracy'),
-            avg_training_time=Avg('config__training_time')
+            avg_training_time=Avg('config__training_time'),
         )
 
-        model_types = queryset.values('config__problem_type').annotate(count=Count('id'))
+        model_types = queryset.values('config__problem_type').annotate(
+            count=Count('id')
+        )
+
         recent_models = queryset.order_by('-created_at')[:3].values(
             'name',
             'config__problem_type',
             'accuracy',
-            'created_at'
+            'created_at',
         )
 
-        performance = queryset.annotate(
-            performance_range=Case(
-                When(accuracy__gt=90, then=Value('High (>90%)')),
-                When(accuracy__gt=80, then=Value('Good (80-90%)')),
-                When(accuracy__gt=70, then=Value('Fair (70-80%)')),
-                default=Value('Poor (<70%)'),
-                output_field=CharField()
+        # ------------------------------------------------------------------
+        # Performance bucketing
+        # ------------------------------------------------------------------
+        # Classification accuracy is stored as a fraction (0..1), so we
+        # multiply by 100 to compare against percentage thresholds.
+        # Regression R² is on a comparable 0..1 scale, so the same
+        # multiplication keeps the units consistent.
+        normalized_accuracy = Case(
+            When(
+                config__problem_type='classification',
+                then=F('accuracy') * 100.0,
+            ),
+            When(
+                config__problem_type='regression',
+                then=F('accuracy') * 100.0,
+            ),
+            default=F('accuracy'),
+            output_field=FloatField(),
+        )
+
+        performance = (
+            queryset
+            .annotate(normalized_accuracy=normalized_accuracy)
+            .annotate(
+                performance_range=Case(
+                    When(normalized_accuracy__gt=90, then=Value('High (>90%)')),
+                    When(normalized_accuracy__gt=80, then=Value('Good (80-90%)')),
+                    When(normalized_accuracy__gt=70, then=Value('Fair (70-80%)')),
+                    default=Value('Poor (<70%)'),
+                    output_field=CharField(),
+                )
             )
-        ).values('performance_range').annotate(
-            count=Count('id'),
-            avg_accuracy=Avg('accuracy')
-        ).order_by('-avg_accuracy')
+            .values('performance_range')
+            .annotate(
+                count=Count('id'),
+                avg_accuracy=Avg('accuracy'),
+            )
+            .order_by('-avg_accuracy')
+        )
+
+        # ------------------------------------------------------------------
+        # Normalized average accuracy for the frontend metric card
+        # ------------------------------------------------------------------
+        # avg_accuracy from the raw aggregate is a mix of fractions and
+        # raw R² values. Since all models here multiply by 100 above to
+        # compare against percentage thresholds, we return the same
+        # normalized value so the "Avg Accuracy" tile reads 79.7% not 0.8%.
+        raw_avg_accuracy = accuracy_stats['avg_accuracy'] or 0
+        normalized_avg_accuracy = float(raw_avg_accuracy) * 100.0
 
         return Response({
             'total_models': total_models,
             'active_models': active_models,
-            'avg_accuracy': accuracy_stats['avg_accuracy'] or 0,
-            'avg_training_time': accuracy_stats['avg_training_time'] or 0,
-            'model_types': {item['config__problem_type'].lower(): item['count'] for item in model_types},
+            'avg_accuracy': normalized_avg_accuracy,
+            'avg_training_time': float(accuracy_stats['avg_training_time'] or 0),
+            'model_types': {
+                item['config__problem_type'].lower(): item['count']
+                for item in model_types
+                if item['config__problem_type']
+            },
             'recent_activity': list(recent_models),
-            'performance_distribution': list(performance)
+            'performance_distribution': list(performance),
         })
 
-
+    
 def calculate_dataset_hash(dataset):
     """
     Calculate SHA256 hash of a dataset file for deduplication.

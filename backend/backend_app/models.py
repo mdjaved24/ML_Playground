@@ -1,6 +1,5 @@
 from django.db import models
 from django.db.models import JSONField
-from storages.backends.s3boto3 import S3Boto3Storage
 
 from django.contrib.auth.models import User
 
@@ -31,7 +30,6 @@ class UploadedDataset(models.Model):
     name = models.CharField(max_length=250)
     dataset = models.FileField(
         upload_to='uploads/',
-        storage=S3Boto3Storage(),
         help_text="Upload CSV, XLS, or XLSX files"
     )
     dataset_hash = models.CharField(max_length=64, unique=True)
@@ -53,6 +51,7 @@ class ModelConfig(models.Model):
     test_size = models.FloatField(default=0.2)
     random_state = models.IntegerField(default=4)
     stratify = models.BooleanField(default=False)
+    missing_value_strategy = models.CharField(max_length=10, default='mean')
     model_type = models.CharField(max_length=250)
     parameters = JSONField()
     accuracy = JSONField()  
@@ -68,27 +67,27 @@ class SavedModel(models.Model):
     dataset = models.ForeignKey(UploadedDataset, on_delete=models.CASCADE)
     name = models.CharField(max_length=100)
     algorithm = models.CharField(max_length=50)
-    accuracy = models.DecimalField(max_digits=6, decimal_places=2)
+    accuracy = models.FloatField(
+        null=True, 
+        blank=True,
+        help_text="Model accuracy score (0-1 for classification, R² for regression)"
+    )
     config = models.ForeignKey(ModelConfig, on_delete=models.CASCADE)
     model_file = models.FileField(
         upload_to='saved_models/',
-        storage=S3Boto3Storage(),
     )
     encoder_file = models.FileField(
         upload_to='saved_encoders/',
-        storage=S3Boto3Storage(),
         null=True,
         blank=True
     )
     scaler_file = models.FileField(
         upload_to='saved_scalers/',
-        storage=S3Boto3Storage(),
         null=True,
         blank=True
     )
     target_encoder = models.FileField(
         upload_to='saved_target_encoders/',
-        storage=S3Boto3Storage(),
         null=True,
         blank=True
     )

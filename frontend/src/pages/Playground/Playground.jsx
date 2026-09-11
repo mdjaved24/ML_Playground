@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
-import { 
+import {
   MdKeyboardArrowDown as ChevronDownIcon,
   MdOutlineInsertDriveFile as DocumentTextIcon,
   MdClose as XMarkIcon,
@@ -22,9 +22,14 @@ import Footer from '../../components/Footer';
 
 Chart.register(...registerables);
 
+// ============================================================================
+// Static configuration
+// ============================================================================
+
 const visualizationOptions = [
   { value: 'preview', label: 'Preview', icon: <TableIcon className="w-4 h-4 mr-2" /> },
   { value: 'stats', label: 'Statistics', icon: <TableIcon className="w-4 h-4 mr-2" /> },
+  { value: 'correlation', label: 'Correlation', icon: <TableIcon className="w-4 h-4 mr-2" /> },
   { value: 'histogram', label: 'Histogram', icon: <ChartBarIcon className="w-4 h-4 mr-2" /> },
   { value: 'bar', label: 'Bar Chart', icon: <ChartBarIcon className="w-4 h-4 mr-2" /> },
   { value: 'scatter', label: 'Scatter Plot', icon: <ScatterPlotIcon className="w-4 h-4 mr-2" /> },
@@ -134,18 +139,43 @@ const modelOptions = {
   }
 };
 
+// ============================================================================
+// Helper components
+// ============================================================================
+
+/**
+ * Confusion matrix rendered as a color-graded heatmap.
+ * Diagonal cells (correct predictions) are green-graded by count;
+ * off-diagonal cells (errors) are red-graded by count.
+ * The intensity scales linearly with the max cell value in the matrix.
+ */
 const ConfusionMatrix = ({ matrix, labels }) => {
   if (!matrix || !labels) return null;
+
+  // Find the max cell value across the whole matrix for color scaling
+  const maxCell = Math.max(...matrix.flatMap(row => row), 1);
+
+  const getCellStyle = (value, isDiagonal) => {
+    // Normalize 0..1 — use a floor so 0 stays nearly white
+    const intensity = value / maxCell;
+    const alpha = 0.1 + intensity * 0.75;   // range 0.10 → 0.85
+    const color = isDiagonal
+      ? `rgba(34, 197, 94, ${alpha})`    // green-500
+      : `rgba(239, 68, 68, ${alpha})`;   // red-500
+    return { backgroundColor: color };
+  };
 
   return (
     <div className="overflow-x-auto">
       <table className="min-w-full border border-gray-300">
         <thead>
           <tr>
-            <th className="border border-gray-300 p-2 bg-gray-100"></th>
+            <th className="border border-gray-300 p-2 bg-gray-100 text-xs text-gray-600">
+              Actual ↓ / Predicted →
+            </th>
             {labels.map((label, i) => (
               <th key={i} className="border border-gray-300 p-2 bg-gray-100 text-sm font-medium text-gray-700">
-                Predicted {label}
+                {label}
               </th>
             ))}
           </tr>
@@ -154,14 +184,13 @@ const ConfusionMatrix = ({ matrix, labels }) => {
           {matrix.map((row, i) => (
             <tr key={i}>
               <td className="border border-gray-300 p-2 bg-gray-100 text-sm font-medium text-gray-700">
-                Actual {labels[i]}
+                {labels[i]}
               </td>
               {row.map((cell, j) => (
-                <td 
-                  key={j} 
-                  className={`border border-gray-300 p-2 text-center text-sm ${
-                    i === j ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'
-                  }`}
+                <td
+                  key={j}
+                  className="border border-gray-300 p-3 text-center text-sm font-medium text-gray-900"
+                  style={getCellStyle(cell, i === j)}
                 >
                   {cell}
                 </td>
@@ -173,6 +202,212 @@ const ConfusionMatrix = ({ matrix, labels }) => {
     </div>
   );
 };
+
+/**
+ * Correlation matrix rendered as a heatmap grid.
+ * Values range from -1 (deep red) to +1 (deep green), 0 = white.
+ * The diagonal is highlighted with a subtle blue tint.
+ */
+const CorrelationHeatmap = ({ matrix }) => {
+  if (!matrix || Object.keys(matrix).length === 0) {
+    return <div className="text-center py-4 text-sm text-gray-500">No correlation data available</div>;
+  }
+
+  const columns = Object.keys(matrix);
+
+  // Map a correlation value (-1..1) to an rgba background color
+  const getCellStyle = (value) => {
+    if (value === '' || value === null || value === undefined || isNaN(value)) {
+      return { backgroundColor: '#f3f4f6', color: '#9ca3af' };   // gray-100 / gray-400
+    }
+    const v = parseFloat(value);
+    // Positive → green, Negative → red. Intensity scales with |v|.
+    if (v >= 0) {
+      return { backgroundColor: `rgba(34, 197, 94, ${0.08 + v * 0.7})`, color: v > 0.5 ? '#ffffff' : '#111827' };
+    } else {
+      return { backgroundColor: `rgba(239, 68, 68, ${0.08 + Math.abs(v) * 0.7})`, color: Math.abs(v) > 0.5 ? '#ffffff' : '#111827' };
+    }
+  };
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="min-w-full border border-gray-200 text-sm">
+        <thead>
+          <tr>
+            <th className="border border-gray-200 p-2 bg-gray-100"></th>
+            {columns.map(col => (
+              <th key={col} className="border border-gray-200 p-2 bg-gray-100 text-xs font-medium text-gray-700 truncate max-w-[100px]">
+                {col}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {columns.map(rowCol => (
+            <tr key={rowCol}>
+              <td className="border border-gray-200 p-2 bg-gray-100 text-xs font-medium text-gray-700 truncate max-w-[120px]">
+                {rowCol}
+              </td>
+              {columns.map(colCol => {
+                const raw = matrix[rowCol]?.[colCol];
+                const value = raw === '' ? null : parseFloat(raw);
+                return (
+                  <td
+                    key={`${rowCol}-${colCol}`}
+                    className="border border-gray-200 p-2 text-center text-xs font-mono"
+                    style={getCellStyle(raw)}
+                    title={`${rowCol} × ${colCol}: ${raw === '' ? 'N/A' : raw}`}
+                  >
+                    {raw === '' || raw === null || raw === undefined
+                      ? '—'
+                      : typeof value === 'number'
+                        ? value.toFixed(2)
+                        : raw}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
+
+/**
+ * Horizontal bar showing the train/test split, optionally followed by a
+ * per-class distribution table for classification tasks.
+ */
+const SplitVisualization = ({ splitInfo }) => {
+  if (!splitInfo) return null;
+
+  const { train_count, test_count, total_count, test_size, stratified, class_distribution } = splitInfo;
+  if (!total_count) return null;
+
+  const trainPct = (train_count / total_count) * 100;
+  const testPct = (test_count / total_count) * 100;
+
+  // Sort class labels so ordering is deterministic (numeric first, then alpha)
+  const classKeys = Object.keys(class_distribution || {}).sort((a, b) => {
+    const na = Number(a), nb = Number(b);
+    if (!isNaN(na) && !isNaN(nb)) return na - nb;
+    return a.localeCompare(b);
+  });
+  const hasClassTable = classKeys.length > 0;
+
+  return (
+    <div className="bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)]">
+      {/* Split bar */}
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-3">
+          <span className="text-xs font-medium text-[var(--color-gray-700)]">Train/Test Split</span>
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--color-primary-100)] text-[var(--color-primary-800)]">
+            test_size = {test_size}
+          </span>
+          {stratified && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
+              Stratified
+            </span>
+          )}
+        </div>
+        <span className="text-xs text-[var(--color-gray-500)]">
+          {total_count.toLocaleString()} rows total
+        </span>
+      </div>
+
+      <div className="w-full h-8 rounded-md overflow-hidden flex border border-[var(--color-gray-300)]">
+        <div
+          className="bg-[var(--color-primary-500)] text-white text-xs font-medium flex items-center justify-center"
+          style={{ width: `${trainPct}%` }}
+          title={`Train: ${train_count.toLocaleString()} rows`}
+        >
+          {trainPct >= 15 && (
+            <span>
+              Train {trainPct.toFixed(1)}% ({train_count.toLocaleString()})
+            </span>
+          )}
+        </div>
+        <div
+          className="bg-[var(--color-accent-500)] text-white text-xs font-medium flex items-center justify-center"
+          style={{ width: `${testPct}%` }}
+          title={`Test: ${test_count.toLocaleString()} rows`}
+        >
+          {testPct >= 15 && (
+            <span>
+              Test {testPct.toFixed(1)}% ({test_count.toLocaleString()})
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Class distribution table (classification only) */}
+      {hasClassTable && (
+        <div className="mt-4 overflow-x-auto">
+          <table className="min-w-full divide-y divide-[var(--color-gray-200)] text-sm">
+            <thead className="bg-[var(--color-gray-100)]">
+              <tr>
+                <th className="px-4 py-2 text-left text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Class</th>
+                <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Train</th>
+                <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Test</th>
+                <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Total</th>
+                <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">% of Dataset</th>
+              </tr>
+            </thead>
+            <tbody className="bg-white divide-y divide-[var(--color-gray-200)]">
+              {classKeys.map(label => {
+                const row = class_distribution[label];
+                const pct = total_count > 0 ? (row.total / total_count) * 100 : 0;
+                return (
+                  <tr key={label}>
+                    <td className="px-4 py-2 font-medium text-[var(--color-gray-700)]">{label}</td>
+                    <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">{row.train.toLocaleString()}</td>
+                    <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">{row.test.toLocaleString()}</td>
+                    <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">{row.total.toLocaleString()}</td>
+                    <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">{pct.toFixed(2)}%</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <p className="mt-2 text-xs text-[var(--color-gray-500)]">
+            Per-class distribution across train and test. With stratification enabled,
+            these proportions should closely mirror each other.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Small card used in the metrics grid.
+ * If `value` is null/undefined, renders a subtle "N/A" instead of a number.
+ */
+const MetricCard = ({ label, value, format = 'number', hint }) => {
+  let display;
+  if (value === null || value === undefined || isNaN(value)) {
+    display = '—';
+  } else if (format === 'percent') {
+    display = (value * 100).toFixed(2) + '%';
+  } else if (format === 'fixed4') {
+    display = Number(value).toFixed(4);
+  } else {
+    display = Number(value).toFixed(4);
+  }
+
+  return (
+    <div className="bg-white p-4 rounded-lg border border-[var(--color-gray-200)] shadow-sm">
+      <p className="text-xs text-[var(--color-gray-500)] mb-1">{label}</p>
+      <p className="text-xl font-semibold text-[var(--color-gray-800)]">{display}</p>
+      {hint && <p className="text-[10px] text-[var(--color-gray-400)] mt-1">{hint}</p>}
+    </div>
+  );
+};
+
+// ============================================================================
+// Main component
+// ============================================================================
 
 const Playground = () => {
   const [dataset, setDataset] = useState(null);
@@ -197,6 +432,7 @@ const Playground = () => {
     target_column: null,
     encoder: 'LabelEncoder',
     scaler: 'StandardScaler',
+    missing_value_strategy: 'mean',   // 'mean' | 'median'
     test_size: 0.25,
     random_state: 42,
     stratify: false,
@@ -208,61 +444,90 @@ const Playground = () => {
   const [error, setError] = useState(null);
   const [featureImportance, setFeatureImportance] = useState({});
   const [confusionMatrix, setConfusionMatrix] = useState(null);
+  const [predictionsVsActual, setPredictionsVsActual] = useState(null);
+  const [classificationReport, setClassificationReport] = useState(null);
+  const [rocCurve, setRocCurve] = useState(null);
+  const [splitInfo, setSplitInfo] = useState(null);
+  const [columnTypeOverrides, setColumnTypeOverrides] = useState({});
+
 
   const API_URL = import.meta.env.VITE_API_URL;
   const accessToken = localStorage.getItem('access');
   const navigate = useNavigate();
 
-  const fetchPreviewData = async (rowCount) => {
-    if (!dataset) return;
-    
+  // --------------------------------------------------------------------------
+  // Preview fetch — takes the file explicitly to avoid stale-closure bugs
+  // --------------------------------------------------------------------------
+  const fetchPreviewData = async (file, rowCount) => {
+    if (!file) return;
+    setIsLoadingStats(true);
     setIsLoadingPreview(true);
     try {
-      const formData = new FormData();
-      formData.append('dataset', dataset);
-      formData.append('row_count', rowCount);
-      
-      const response = await axios.post(`${API_URL}/file/dataset-preview/`, formData, {
+      const fd = new FormData();
+      fd.append('dataset', file);
+      fd.append('row_count', rowCount);
+
+      const response = await axios.post(`${API_URL}/file/dataset-preview/`, fd, {
         headers: {
-          'Content-Type': 'multipart/form-data'
+          'Content-Type': 'multipart/form-data',
+          'Authorization': `Bearer ${accessToken}`,
         }
       });
 
-      const { 
-        data = [], 
-        columns = [], 
-        column_types = {}, 
+      const {
+        data = [],
+        columns = [],
+        column_types = {},
         stats = {},
-        corr = {}
+        correlation = {}
       } = response.data;
 
       setPreviewData(data);
       setColumns(columns);
       setColumnTypes(column_types);
       setDatasetStats(stats);
-      setCorrelationMatrix(corr);
+      setCorrelationMatrix(correlation);
     } catch (err) {
       setError(`Failed to load preview: ${err.message}`);
     } finally {
       setIsLoadingPreview(false);
+      setIsLoadingStats(false);
     }
+  };
+
+    /**
+   * Set or clear a column type override. Passing 'auto' removes the override
+   * so the backend's infer_feature_type decides. Passing 'numeric' or
+   * 'categorical' pins that column's treatment.
+   */
+  const handleColumnTypeOverride = (colName, newType) => {
+    setColumnTypeOverrides(prev => {
+      const next = { ...prev };
+      if (newType === 'auto') {
+        delete next[colName];
+      } else {
+        next[colName] = newType;
+      }
+      return next;
+    });
   };
 
   const handleRowCountChange = (option) => {
     setPreviewRowCount(option.value);
-    fetchPreviewData(option.value);
+    fetchPreviewData(dataset, option.value);
   };
 
+  // --------------------------------------------------------------------------
+  // Chart data generation (dataset-level visualizations)
+  // --------------------------------------------------------------------------
   const generateChartData = (type, column, column2 = null) => {
     if (!column || !previewData.length) return null;
-    
+
     const col1Type = columnTypes[column];
-    const col2Type = column2 ? columnTypes[column2] : null;
 
     if (type === 'pie' && col1Type !== 'categorical' && col1Type !== 'numeric-categorical') {
       return null;
     }
-
     if (type === 'histogram' && col1Type !== 'numeric') {
       return null;
     }
@@ -270,17 +535,15 @@ const Playground = () => {
     const numericValues = previewData
       .map(row => parseFloat(row[column]))
       .filter(val => !isNaN(val));
-    
-    if (!numericValues.length) return null;
+
+    if (!numericValues.length && type !== 'pie') return null;
 
     if (type === 'pie') {
-      const pieLabels = previewData.map(row => row[column]).slice(0, numericValues.length);
+      const pieLabels = previewData.map(row => row[column]).slice(0, numericValues.length || previewData.length);
       const valueCounts = {};
-      
       pieLabels.forEach(label => {
         valueCounts[label] = (valueCounts[label] || 0) + 1;
       });
-      
       return {
         labels: Object.keys(valueCounts),
         datasets: [{
@@ -368,10 +631,7 @@ const Playground = () => {
           return {
             datasets: [{
               label: column,
-              data: numericValues.map((value, index) => ({
-                x: index,
-                y: value
-              })),
+              data: numericValues.map((value, index) => ({ x: index, y: value })),
               backgroundColor: 'rgba(255, 99, 132, 0.7)',
               pointRadius: 6
             }]
@@ -422,7 +682,7 @@ const Playground = () => {
 
   const handleColumnSelect = (column) => {
     const colType = columnTypes[column];
-    
+
     switch (showVisualization) {
       case 'histogram':
         if (colType !== 'numeric') return;
@@ -433,7 +693,7 @@ const Playground = () => {
       default:
         break;
     }
-    
+
     setSelectedColumn(column);
     setChartData(generateChartData(showVisualization, column, selectedColumn2));
   };
@@ -443,33 +703,36 @@ const Playground = () => {
     setChartData(generateChartData(showVisualization, selectedColumn, column));
   };
 
+  // --------------------------------------------------------------------------
+  // Lifecycle
+  // --------------------------------------------------------------------------
   useEffect(() => {
-    document.title='Playground';
+    document.title = 'Playground';
 
     if (!dataset) {
       setDatasetStats({});
       return;
     }
-    fetchPreviewData(previewRowCount);
+    fetchPreviewData(dataset, previewRowCount);
   }, [dataset, previewRowCount]);
 
   const handleDatasetUpload = async (e) => {
     const uploadedDataset = e.target.files[0];
     if (!uploadedDataset) return;
-    
+
     setDataset(uploadedDataset);
     setFileName(uploadedDataset.name);
     setFileDisplayName(uploadedDataset.name.replace(/\.[^/.]+$/, ""));
     setTargetType(null);
     setDatasetStats({});
     setAccuracyScore({});
+    setColumnTypeOverrides({});
     setFormData(prev => ({
       ...prev,
       target_column: '',
       features: []
     }));
-    
-    fetchPreviewData(previewRowCount);
+    fetchPreviewData(uploadedDataset, previewRowCount);
   };
 
   const removeDataset = () => {
@@ -485,6 +748,11 @@ const Playground = () => {
     setAccuracyScore({});
     setFeatureImportance(null);
     setConfusionMatrix(null);
+    setClassificationReport(null);
+    setRocCurve(null);
+    setPredictionsVsActual(null);
+    setSplitInfo(null);
+    setColumnTypeOverrides({});
     setFormData(prev => ({
       ...prev,
       target_column: '',
@@ -494,9 +762,11 @@ const Playground = () => {
     }));
   };
 
+  // --------------------------------------------------------------------------
+  // Form handlers
+  // --------------------------------------------------------------------------
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
-
     setFormData(prev => ({
       ...prev,
       [name]:
@@ -517,16 +787,11 @@ const Playground = () => {
 
   const handleTargetSelect = (e) => {
     const target = e.target.value;
-
-    setFormData(prev => ({
-      ...prev,
-      target_column: target
-    }));
+    setFormData(prev => ({ ...prev, target_column: target }));
 
     const targetValues = previewData.map(row => row[target]);
     const normalizedValues = targetValues.map(val => String(val).trim());
     const uniqueValues = Array.from(new Set(normalizedValues));
-
     const uniqueLabels = new Set(targetValues);
 
     if (uniqueLabels.size < 2) {
@@ -552,11 +817,7 @@ const Playground = () => {
       setTargetType(null);
     }
 
-    setFormData(prev => ({
-      ...prev,
-      model_type: '',
-      parameters: {}
-    }));
+    setFormData(prev => ({ ...prev, model_type: '', parameters: {} }));
   };
 
   const handleParameterChange = (paramName, value) => {
@@ -572,7 +833,6 @@ const Playground = () => {
   useEffect(() => {
     if (formData.model_type && targetType) {
       let paramsConfig = {};
-      
       if (targetType === 'classification' && modelOptions.classification[formData.model_type]) {
         paramsConfig = modelOptions.classification[formData.model_type].parameters;
       } else if (targetType === 'regression' && modelOptions.regression[formData.model_type]) {
@@ -584,22 +844,16 @@ const Playground = () => {
           paramsConfig = modelOptions.regression[formData.model_type].parameters;
         }
       }
-      
       const initialParams = {};
       Object.entries(paramsConfig).forEach(([key, config]) => {
         initialParams[key] = config.value;
       });
-      
-      setFormData(prev => ({
-        ...prev,
-        parameters: initialParams,
-      }));
+      setFormData(prev => ({ ...prev, parameters: initialParams }));
     }
   }, [formData.model_type, targetType]);
 
   const getModelOptions = () => {
     if (!targetType) return [];
-    
     if (targetType === 'classification') {
       return Object.entries(modelOptions.classification).map(([key, config]) => ({
         value: key,
@@ -611,34 +865,29 @@ const Playground = () => {
         label: config.displayName
       }));
     } else if (targetType === 'both') {
-      const classificationModels = Object.entries(modelOptions.classification).map(([key, config]) => ({
+      const cls = Object.entries(modelOptions.classification).map(([key, config]) => ({
         value: key,
         label: `${config.displayName} (Classification)`
       }));
-      
-      const regressionModels = Object.entries(modelOptions.regression).map(([key, config]) => ({
+      const reg = Object.entries(modelOptions.regression).map(([key, config]) => ({
         value: key,
         label: `${config.displayName} (Regression)`
       }));
-      
-      return [...classificationModels, ...regressionModels];
+      return [...cls, ...reg];
     }
-    
     return [];
   };
 
   const getCurrentModelParameters = () => {
     if (!formData.model_type || !targetType) return {};
-    
     if (targetType === 'classification') {
       return modelOptions.classification[formData.model_type]?.parameters || {};
     } else if (targetType === 'regression') {
       return modelOptions.regression[formData.model_type]?.parameters || {};
     } else if (targetType === 'both') {
-      return modelOptions.classification[formData.model_type]?.parameters || 
+      return modelOptions.classification[formData.model_type]?.parameters ||
              modelOptions.regression[formData.model_type]?.parameters || {};
     }
-    
     return {};
   };
 
@@ -654,6 +903,9 @@ const Playground = () => {
     }
   };
 
+  // --------------------------------------------------------------------------
+  // Train
+  // --------------------------------------------------------------------------
   const handleSubmit = async (e) => {
     e.preventDefault();
     setIsLoading(true);
@@ -662,17 +914,23 @@ const Playground = () => {
     setAccuracyScore({});
     setFeatureImportance(null);
     setConfusionMatrix(null);
+    setClassificationReport(null);
+    setRocCurve(null);
+    setSplitInfo(null);
+    setPredictionsVsActual(null);
 
     try {
       const formDataToSend = new FormData();
       formDataToSend.append('dataset', dataset);
       formDataToSend.append('name', fileDisplayName);
-      
-      const config = {
+
+            const config = {
         ...formData,
-        problem_type: targetType === 'both' ? 
-          (formData.model_type in modelOptions.classification ? 'classification' : 'regression') : 
-          targetType
+        problem_type: targetType === 'both'
+          ? (formData.model_type in modelOptions.classification ? 'classification' : 'regression')
+          : targetType,
+        // Only overrides that actually differ from auto are sent.
+        column_type_overrides: columnTypeOverrides
       };
 
       if (!config.target_column || config.features.length === 0) {
@@ -690,14 +948,15 @@ const Playground = () => {
 
       setResults(response.data);
 
-      const isRegression = response.data.config?.problem_type === 'regression' || 
+      const isRegression = response.data.config?.problem_type === 'regression' ||
                           formData.model_type in modelOptions.regression;
 
       const accuracyData = response.data.accuracy || {};
+
       setAccuracyScore({
-        accuracy: isRegression ? 
-          (accuracyData.r2_score || 0) : 
-          (accuracyData.accuracy_score || 0),
+        accuracy: isRegression
+          ? (accuracyData.r2_score || 0)
+          : (accuracyData.accuracy_score || 0),
         isRegression,
         mse: accuracyData.mean_squared_error,
         mae: accuracyData.mean_absolute_error,
@@ -707,6 +966,7 @@ const Playground = () => {
         f1: accuracyData.f1_score
       });
 
+      // Feature importance
       if (accuracyData.feature_importance?.values?.some(v => v !== 0)) {
         setFeatureImportance({
           labels: accuracyData.feature_importance.labels || response.data.config?.features || [],
@@ -714,6 +974,7 @@ const Playground = () => {
         });
       }
 
+      // Confusion matrix
       if (!isRegression && accuracyData.confusion_matrix) {
         setConfusionMatrix({
           matrix: accuracyData.confusion_matrix.matrix,
@@ -721,22 +982,60 @@ const Playground = () => {
         });
       }
 
+      // Classification report table
+      if (!isRegression && accuracyData.classification_report) {
+        setClassificationReport(accuracyData.classification_report);
+      }
+
+      // ROC / AUC curve (binary classification only — backend omits otherwise)
+      if (!isRegression && accuracyData.roc_curve) {
+        setRocCurve(accuracyData.roc_curve);
+      }
+
+      // Actual vs Predicted pairs (regression only)
+      if (isRegression && Array.isArray(accuracyData.predictions_vs_actual)) {
+        setPredictionsVsActual(accuracyData.predictions_vs_actual);
+      }
+
+      // Train/test split info
+      if (accuracyData.split_info) {
+        setSplitInfo(accuracyData.split_info);
+      }
+
     } catch (err) {
-      setError(err.response?.data?.error || 
-              err.response?.data?.details || 
-              err.response?.data?.message || 
-              err.message || 
+      setError(err.response?.data?.error ||
+              err.response?.data?.details ||
+              err.response?.data?.message ||
+              err.message ||
               'Error training model');
       console.log(error);
-
       toast.error(error);
     } finally {
       setIsLoading(false);
     }
   };
 
+  // --------------------------------------------------------------------------
+  // Save
+  // --------------------------------------------------------------------------
   const handleSaveModel = async () => {
     try {
+      if (!results) {
+        toast.error('No trained model to save. Please train a model first.');
+        return;
+      }
+
+      const accuracyData = results.accuracy;
+      const isRegression = results.config?.problem_type === 'regression';
+
+      let accuracyValue;
+      if (isRegression) {
+        accuracyValue = accuracyData.r2_score || 0;
+      } else {
+        accuracyValue = accuracyData.accuracy_score || 0;
+      }
+      accuracyValue = Math.round(accuracyValue * 10000) / 10000;
+
       const payload = {
         name: results.name,
         model_cache_key: results.model_cache_key,
@@ -744,26 +1043,32 @@ const Playground = () => {
         scaler_cache_key: results.scaler_cache_key,
         target_encoder_cache_key: results.target_encoder_cache_key,
         dataset: results.dataset,
-        accuracy: results.accuracy,
+        accuracy: accuracyValue,
         config: results.config
       };
 
-      await axios.post(`${API_URL}/file/save/`, payload, {
+      const response = await axios.post(`${API_URL}/file/save/`, payload, {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${accessToken}`,
         }
       });
 
-      navigate('/models');
       toast.success('Model saved successfully');
+      navigate('/models');
     } catch (err) {
-      setError(err.response?.data?.error || err.message || 'Error saving model');
-      console.log(error);
-      toast.error(err.response?.data?.error || 'Error saving model');
+      const errorMessage = err.response?.data?.error ||
+                          err.response?.data?.details ||
+                          err.message ||
+                          'Error saving model';
+      setError(errorMessage);
+      toast.error(errorMessage);
     }
   };
 
+  // --------------------------------------------------------------------------
+  // Derived
+  // --------------------------------------------------------------------------
   const featureOptions = columns.map(col => ({
     value: col,
     label: col,
@@ -784,7 +1089,7 @@ const Playground = () => {
   const renderVisualization = () => {
     if (!showVisualization) return null;
 
-    if (showVisualization !== 'preview' && showVisualization !== 'stats' && !chartData) {
+    if (showVisualization !== 'preview' && showVisualization !== 'stats' && showVisualization !== 'correlation' && !chartData) {
       return <div className="text-center py-8 text-gray-500">Select a valid column for this visualization</div>;
     }
 
@@ -794,20 +1099,16 @@ const Playground = () => {
       plugins: {
         title: {
           display: true,
-          text: selectedColumn2 ? `${selectedColumn} vs ${selectedColumn2}` : 
+          text: selectedColumn2 ? `${selectedColumn} vs ${selectedColumn2}` :
                 `${selectedColumn} ${showVisualization.charAt(0).toUpperCase() + showVisualization.slice(1)}`,
           font: { size: 16 }
         },
-        legend: {
-          position: 'top',
-        },
+        legend: { position: 'top' },
         tooltip: {
           callbacks: {
             label: function(context) {
               let label = context.dataset.label || '';
-              if (label) {
-                label += ': ';
-              }
+              if (label) label += ': ';
               if (context.parsed.y !== undefined) {
                 label += context.parsed.y.toFixed(4);
               } else if (context.parsed !== undefined) {
@@ -824,26 +1125,14 @@ const Playground = () => {
       case 'histogram':
         return (
           <div className="h-96">
-            <Bar
-              data={chartData}
-              options={{
-                ...commonOptions,
-                scales: { y: { beginAtZero: true } }
-              }}
-            />
+            <Bar data={chartData} options={{ ...commonOptions, scales: { y: { beginAtZero: true } } }} />
           </div>
         );
 
       case 'bar':
         return (
           <div className="h-96">
-            <Bar
-              data={chartData}
-              options={{
-                ...commonOptions,
-                scales: { y: { beginAtZero: true } }
-              }}
-            />
+            <Bar data={chartData} options={{ ...commonOptions, scales: { y: { beginAtZero: true } } }} />
           </div>
         );
 
@@ -855,14 +1144,8 @@ const Playground = () => {
               options={{
                 ...commonOptions,
                 scales: {
-                  x: { 
-                    title: { display: true, text: selectedColumn2 ? selectedColumn : 'Index' },
-                    beginAtZero: false 
-                  },
-                  y: { 
-                    title: { display: true, text: selectedColumn2 ? selectedColumn2 : selectedColumn },
-                    beginAtZero: false 
-                  }
+                  x: { title: { display: true, text: selectedColumn2 ? selectedColumn : 'Index' }, beginAtZero: false },
+                  y: { title: { display: true, text: selectedColumn2 ? selectedColumn2 : selectedColumn }, beginAtZero: false }
                 }
               }}
             />
@@ -872,25 +1155,14 @@ const Playground = () => {
       case 'pie':
         return (
           <div className="h-96">
-            <Pie
-              data={chartData}
-              options={commonOptions}
-            />
+            <Pie data={chartData} options={commonOptions} />
           </div>
         );
 
       case 'line':
         return (
           <div className="h-96">
-            <Line
-              data={chartData}
-              options={{
-                ...commonOptions,
-                scales: {
-                  y: { beginAtZero: false }
-                }
-              }}
-            />
+            <Line data={chartData} options={{ ...commonOptions, scales: { y: { beginAtZero: false } } }} />
           </div>
         );
 
@@ -899,27 +1171,31 @@ const Playground = () => {
     }
   };
 
+  // ==========================================================================
+  // Render
+  // ==========================================================================
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-br from-[var(--color-primary-50)] to-[var(--color-gray-50)]">
       <Toaster richColors position="top-right" />
       <Navbar />
-      
+
       <main className="flex-grow container mx-auto px-4 py-8">
         <div className="max-w-6xl mx-auto">
           <h1 className="text-3xl font-bold text-[var(--color-gray-900)] mb-2">Advanced ML Playground</h1>
           <p className="text-[var(--color-gray-600)] mb-6">Upload your dataset and configure the machine learning pipeline with advanced options</p>
-          
+
+          {/* ================================================================
+              STEP 1 — Upload
+             ================================================================ */}
           <div className="bg-white rounded-xl shadow-md p-6 mb-8 border border-[var(--color-gray-200)]">
             <h2 className="text-xl font-semibold text-[var(--color-gray-900)] mb-4 flex items-center">
               <span className="bg-[var(--color-primary-100)] text-[var(--color-primary-800)] rounded-full w-6 h-6 flex items-center justify-center mr-2 text-sm">1</span>
               Upload Dataset
             </h2>
-            
+
             <div className="space-y-4">
               <div className="flex flex-col space-y-2">
-                <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                  Project Name
-                </label>
+                <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Project Name</label>
                 <input
                   type="text"
                   value={fileDisplayName}
@@ -928,9 +1204,9 @@ const Playground = () => {
                   placeholder="Enter a name for your dataset"
                 />
               </div>
-              
+
               <div className="flex items-center justify-center w-full">
-                <label className={`flex flex-col items-center justify-center w-full h-32 border-2 border-dashed rounded-lg cursor-pointer 
+                <label className={`flex flex-col items-center justify-center w-full h-32 border-2 border-dashed rounded-lg cursor-pointer
                   ${dataset ? 'border-[var(--color-primary-300)] bg-[var(--color-primary-50)]' : 'border-[var(--color-gray-300)] hover:border-[var(--color-primary-300)]'}`}>
                   <div className="flex flex-col items-center justify-center pt-5 pb-6">
                     <DocumentTextIcon className={`w-8 h-8 mb-3 ${dataset ? 'text-[var(--color-primary-600)]' : 'text-[var(--color-gray-400)]'}`} />
@@ -939,42 +1215,108 @@ const Playground = () => {
                     </p>
                     <p className="text-xs text-[var(--color-gray-500)]">CSV or Excel files</p>
                   </div>
-                  <input 
-                    type="file" 
-                    accept=".csv,.xlsx,.xls" 
-                    onChange={handleDatasetUpload} 
-                    className="hidden" 
-                  />
+                  <input type="file" accept=".csv,.xlsx,.xls" onChange={handleDatasetUpload} className="hidden" />
                 </label>
               </div>
-              
+
+                            {/* ---------------- Column Types Panel ---------------- */}
+              {dataset && columns.length > 0 && (
+                <details
+                  className="bg-[var(--color-gray-50)] rounded-lg border border-[var(--color-gray-200)]"
+                  open={Object.keys(columnTypeOverrides).length > 0}
+                >
+                  <summary className="cursor-pointer px-4 py-3 flex items-center justify-between text-sm font-medium text-[var(--color-gray-700)] select-none">
+                    <span className="flex items-center gap-2">
+                      Column Types
+                      {Object.keys(columnTypeOverrides).length > 0 && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--color-primary-100)] text-[var(--color-primary-800)]">
+                          {Object.keys(columnTypeOverrides).length} override
+                          {Object.keys(columnTypeOverrides).length > 1 ? 's' : ''}
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-xs text-[var(--color-gray-500)]">
+                      Auto-detect can be wrong — override any column here
+                    </span>
+                  </summary>
+
+                  <div className="px-4 pb-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {columns.map(col => {
+                        const autoType = columnTypes[col] || 'categorical';
+                        const currentOverride = columnTypeOverrides[col] || 'auto';
+                        const isOverridden = currentOverride !== 'auto';
+
+                        return (
+                          <div
+                            key={col}
+                            className={`p-2 rounded-md border ${
+                              isOverridden
+                                ? 'border-[var(--color-primary-300)] bg-[var(--color-primary-50)]'
+                                : 'border-[var(--color-gray-200)] bg-white'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium text-[var(--color-gray-800)] truncate" title={col}>
+                                  {col}
+                                </div>
+                                <div className="text-[10px] text-[var(--color-gray-500)]">
+                                  auto: {autoType === 'numeric' ? 'Numeric' : 'Categorical'}
+                                </div>
+                              </div>
+                              <select
+                                value={currentOverride}
+                                onChange={(e) => handleColumnTypeOverride(col, e.target.value)}
+                                className="text-xs border border-[var(--color-gray-300)] rounded-md px-2 py-1 focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)]"
+                              >
+                                <option value="auto">Auto</option>
+                                <option value="numeric">Numeric</option>
+                                <option value="categorical">Categorical</option>
+                              </select>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-3 text-xs text-[var(--color-gray-500)]">
+                      Overrides apply only to selected features. Column type determines encoding:
+                      numeric → scaled; categorical → encoded with the chosen encoder.
+                    </p>
+                  </div>
+                </details>
+              )}
+
               {dataset && (
                 <div className="flex items-center justify-between p-3 bg-[var(--color-primary-50)] rounded-lg">
-                  <div className="flex items-center">
-                    <DocumentTextIcon className="w-5 h-5 text-[var(--color-primary-600)] mr-2" />
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <DocumentTextIcon className="w-5 h-5 text-[var(--color-primary-600)]" />
                     <span className="text-sm font-medium text-[var(--color-gray-700)] truncate max-w-xs">{fileName}</span>
+                    {/* Dataset Row/Column Badge */}
+                    {datasetStats && Object.keys(datasetStats).length > 0 && (
+                      <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-[var(--color-primary-100)] text-[var(--color-primary-800)]">
+                        {Number(Object.values(datasetStats)[0]?.[0] ?? 0).toLocaleString()} rows × {Object.keys(datasetStats).length} cols
+                      </span>
+                    )}
                   </div>
-                  <button 
-                    onClick={removeDataset}
-                    className="text-[var(--color-gray-400)] hover:text-[var(--color-gray-600)]"
-                  >
+                  <button onClick={removeDataset} className="text-[var(--color-gray-400)] hover:text-[var(--color-gray-600)]">
                     <XMarkIcon className="w-5 h-5" />
                   </button>
                 </div>
               )}
-              
+
               {dataset && (
                 <div>
                   <div className="flex justify-between items-center mb-2">
                     <h3 className="text-sm font-medium text-gray-700">Data Visualization</h3>
-                    <div className="flex space-x-2">
+                    <div className="flex space-x-2 flex-wrap gap-1">
                       {visualizationOptions.map(option => (
                         <button
                           key={option.value}
                           onClick={() => setShowVisualization(option.value)}
                           className={`flex items-center px-3 py-1 text-xs rounded-md ${
-                            showVisualization === option.value 
-                              ? 'bg-primary-100 text-primary-800' 
+                            showVisualization === option.value
+                              ? 'bg-primary-100 text-primary-800'
                               : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                           }`}
                         >
@@ -985,12 +1327,12 @@ const Playground = () => {
                     </div>
                   </div>
 
-                  {showVisualization !== 'preview' && showVisualization !== 'stats' && (
+                  {showVisualization !== 'preview' && showVisualization !== 'stats' && showVisualization !== 'correlation' && (
                     <div className="mb-4">
                       <h4 className="text-sm font-medium text-gray-700 mb-2">
                         {`Select ${['bar', 'scatter', 'line'].includes(showVisualization) ? '1 or 2' : '1'} column(s) for ${showVisualization}:`}
                       </h4>
-                      
+
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 mb-4">
                         {getFilteredColumns().map(col => (
                           <button
@@ -1006,7 +1348,7 @@ const Playground = () => {
                           </button>
                         ))}
                       </div>
-                      
+
                       {['bar', 'scatter', 'line'].includes(showVisualization) && selectedColumn && (
                         <div className="mt-2">
                           <h5 className="text-xs font-medium text-gray-600 mb-1">Select second column (optional):</h5>
@@ -1027,7 +1369,7 @@ const Playground = () => {
                           </div>
                         </div>
                       )}
-                      
+
                       <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
                         {renderVisualization()}
                       </div>
@@ -1047,7 +1389,7 @@ const Playground = () => {
                           isSearchable={false}
                         />
                       </div>
-                      
+
                       <div className="overflow-x-auto border border-[var(--color-gray-200)] rounded-lg max-h-96">
                         <table className="min-w-full divide-y divide-[var(--color-gray-200)]">
                           <thead className="bg-[var(--color-gray-50)] sticky top-0">
@@ -1056,8 +1398,8 @@ const Playground = () => {
                                 <th key={col} className="px-4 py-3 text-left text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">
                                   {col}
                                   <span className="block text-xs font-normal text-[var(--color-gray-500)] mt-1">
-                                    {columnTypes[col] === 'numeric' ? 'Numeric' : 
-                                     columnTypes[col] === 'categorical' ? 'Categorical' : 
+                                    {columnTypes[col] === 'numeric' ? 'Numeric' :
+                                     columnTypes[col] === 'categorical' ? 'Categorical' :
                                      columnTypes[col] === 'numeric-categorical' ? 'Numeric-Categorical' : ''}
                                   </span>
                                 </th>
@@ -1093,6 +1435,7 @@ const Playground = () => {
                       </div>
                     </div>
                   )}
+
                   {showVisualization === 'stats' && (
                     <div className="mb-4 bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)] overflow-x-auto">
                       <h4 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">Dataset Statistics</h4>
@@ -1103,9 +1446,7 @@ const Playground = () => {
                           <div className="grid grid-cols-2 gap-4 mb-2">
                             <div className="bg-white p-2 rounded border border-[var(--color-gray-200)]">
                               <p className="text-xs text-[var(--color-gray-500)]">Rows</p>
-                              <p className="font-medium">
-                                {Object.values(datasetStats)[0]?.[0] ?? 'N/A'}
-                              </p>
+                              <p className="font-medium">{Number(Object.values(datasetStats)[0]?.[0] ?? 0).toLocaleString()}</p>
                             </div>
                             <div className="bg-white p-2 rounded border border-[var(--color-gray-200)]">
                               <p className="text-xs text-[var(--color-gray-500)]">Columns</p>
@@ -1141,7 +1482,7 @@ const Playground = () => {
                                     <td key={`${name}-${col}`} className="px-4 py-2 whitespace-nowrap text-sm text-[var(--color-gray-500)]">
                                       {values?.[index] !== undefined ? (
                                         typeof values[index] === 'number' ? (
-                                          Number.isInteger(values[index]) ? 
+                                          Number.isInteger(values[index]) ?
                                             values[index].toLocaleString() :
                                             values[index].toFixed(4)
                                         ) : values[index]
@@ -1160,24 +1501,40 @@ const Playground = () => {
                       )}
                     </div>
                   )}
+
+                  {/* ---------------- Correlation Matrix Tab ---------------- */}
+                  {showVisualization === 'correlation' && (
+                    <div className="mb-4 bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)]">
+                      <div className="flex justify-between items-center mb-3">
+                        <h4 className="text-sm font-medium text-[var(--color-gray-700)]">Correlation Matrix</h4>
+                        <span className="text-xs text-[var(--color-gray-500)]">
+                          Green = positive, Red = negative, intensity ∝ |r|
+                        </span>
+                      </div>
+                      <div className="bg-white p-3 rounded border border-[var(--color-gray-200)]">
+                        <CorrelationHeatmap matrix={correlationMatrix} />
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
-          
+
+          {/* ================================================================
+              STEP 2 — Configure
+             ================================================================ */}
           {columns.length > 0 && (
             <div className="bg-white rounded-xl shadow-md p-6 mb-8 border border-[var(--color-gray-200)]">
               <h2 className="text-xl font-semibold text-[var(--color-gray-900)] mb-4 flex items-center">
                 <span className="bg-[var(--color-primary-100)] text-[var(--color-primary-800)] rounded-full w-6 h-6 flex items-center justify-center mr-2 text-sm">2</span>
                 Configure Model
               </h2>
-              
+
               <form onSubmit={handleSubmit} className="space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div>
-                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                      Features (Select multiple)
-                    </label>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Features (Select multiple)</label>
                     <Select
                       isMulti
                       options={featureOptions}
@@ -1187,11 +1544,9 @@ const Playground = () => {
                       classNamePrefix="select"
                     />
                   </div>
-                  
+
                   <div>
-                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                      Target Column
-                    </label>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Target Column</label>
                     <select
                       name="target_column"
                       value={formData.target_column}
@@ -1202,8 +1557,8 @@ const Playground = () => {
                       <option value="">Select target column</option>
                       {columns.map((col) => (
                         <option key={col} value={col}>
-                          {col} ({columnTypes[col] === 'numeric' ? 'Numeric' : 
-                                 columnTypes[col] === 'categorical' ? 'Categorical' : 
+                          {col} ({columnTypes[col] === 'numeric' ? 'Numeric' :
+                                 columnTypes[col] === 'categorical' ? 'Categorical' :
                                  columnTypes[col] === 'numeric-categorical' ? 'Numeric-Categorical' : ''})
                         </option>
                       ))}
@@ -1215,15 +1570,13 @@ const Playground = () => {
                     )}
                   </div>
                 </div>
-                
+
                 <div className="border-t border-[var(--color-gray-200)] my-4"></div>
-                
+
                 <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">Data Preprocessing</h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                      Encoder
-                    </label>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Encoder</label>
                     <select
                       name="encoder"
                       value={formData.encoder}
@@ -1232,15 +1585,11 @@ const Playground = () => {
                     >
                       <option value="LabelEncoder">Label Encoder</option>
                       <option value="OneHotEncoder">One Hot Encoder</option>
-                      <option value="OrdinalEncoder">Ordinal Encoder</option>
-                      <option value="None">None</option>
                     </select>
                   </div>
-                  
+
                   <div>
-                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                      Scaler
-                    </label>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Scaler</label>
                     <select
                       name="scaler"
                       value={formData.scaler}
@@ -1249,15 +1598,25 @@ const Playground = () => {
                     >
                       <option value="StandardScaler">Standard Scaler</option>
                       <option value="MinMaxScaler">MinMax Scaler</option>
-                      <option value="RobustScaler">Robust Scaler</option>
-                      <option value="None">None</option>
                     </select>
                   </div>
-                  
+
                   <div>
-                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                      Test Size
-                    </label>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Missing Value Fill</label>
+                    <select
+                      name="missing_value_strategy"
+                      value={formData.missing_value_strategy}
+                      onChange={handleChange}
+                      className="mt-1 block w-full pl-3 pr-10 py-2 text-base border border-[var(--color-gray-300)] focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm rounded-md"
+                    >
+                      <option value="mean">Mean (numeric)</option>
+                      <option value="median">Median (numeric)</option>
+                    </select>
+                    <p className="mt-1 text-xs text-[var(--color-gray-500)]">Categorical columns use mode.</p>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Test Size</label>
                     <div className="flex items-center">
                       <input
                         type="range"
@@ -1269,18 +1628,14 @@ const Playground = () => {
                         onChange={handleChange}
                         className="w-full h-2 bg-[var(--color-gray-200)] rounded-lg appearance-none cursor-pointer"
                       />
-                      <span className="ml-3 text-sm text-[var(--color-gray-700)] w-10">
-                        {formData.test_size}
-                      </span>
+                      <span className="ml-3 text-sm text-[var(--color-gray-700)] w-10">{formData.test_size}</span>
                     </div>
                   </div>
                 </div>
-                
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                      Random State
-                    </label>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Random State</label>
                     <input
                       type="number"
                       name="random_state"
@@ -1289,7 +1644,7 @@ const Playground = () => {
                       className="block w-full pl-3 pr-3 py-2 border border-[var(--color-gray-300)] focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] sm:text-sm rounded-md"
                     />
                   </div>
-                  
+
                   {(targetType === 'classification' || targetType === 'both') && (
                     <div className="flex items-end">
                       <div className="flex items-center h-10">
@@ -1308,14 +1663,12 @@ const Playground = () => {
                     </div>
                   )}
                 </div>
-                
+
                 <div className="border-t border-[var(--color-gray-200)] my-4"></div>
-                
+
                 {formData.target_column && (
                   <div>
-                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">
-                      Model Type
-                    </label>
+                    <label className="block text-sm font-medium text-[var(--color-gray-700)] mb-1">Model Type</label>
                     <select
                       name="model_type"
                       value={formData.model_type}
@@ -1330,7 +1683,7 @@ const Playground = () => {
                     </select>
                   </div>
                 )}
-                
+
                 {formData.model_type && (
                   <div className="bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)]">
                     <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-3">Model Parameters</h3>
@@ -1349,7 +1702,7 @@ const Playground = () => {
                               min={config.min}
                               max={config.max}
                               step={config.step || 1}
-                              placeholder={config.placeholder || String(config.value)} 
+                              placeholder={config.placeholder || String(config.value)}
                               className="block w-full pl-3 pr-3 py-2 text-sm border border-[var(--color-gray-300)] focus:outline-none focus:ring-[var(--color-primary-500)] focus:border-[var(--color-primary-500)] rounded-md"
                             />
                           ) : config.type === 'select' ? (
@@ -1369,7 +1722,7 @@ const Playground = () => {
                     </div>
                   </div>
                 )}
-                
+
                 <div className="pt-4">
                   <button
                     type="submit"
@@ -1392,14 +1745,17 @@ const Playground = () => {
               </form>
             </div>
           )}
-          
+
+          {/* ================================================================
+              STEP 3 — Results
+             ================================================================ */}
           {results && (
             <div className="bg-white rounded-xl shadow-md p-6 border border-[var(--color-gray-200)]">
               <h2 className="text-xl font-semibold text-[var(--color-gray-900)] mb-4 flex items-center">
                 <span className="bg-[var(--color-primary-100)] text-[var(--color-primary-800)] rounded-full w-6 h-6 flex items-center justify-center mr-2 text-sm">3</span>
                 Results
               </h2>
-              
+
               {error && (
                 <div className="bg-red-50 border-l-4 border-red-400 p-4 mb-6 rounded">
                   <div className="flex">
@@ -1414,20 +1770,50 @@ const Playground = () => {
                   </div>
                 </div>
               )}
-              
+
+              {/* Headline score */}
               <div className="w-full m-2">
                 <div className="bg-gradient-to-r from-[var(--color-primary-50)] to-[var(--color-primary-100)] p-4 rounded-lg border border-[var(--color-primary-200)]">
                   <h3 className="text-sm font-medium text-[var(--color-primary-800)] mb-2">
                     {accuracyScore.isRegression ? 'R² Score' : 'Accuracy Score'}
                   </h3>
                   <p className="text-3xl font-bold text-[var(--color-primary-600)]">
-                    {accuracyScore.isRegression ? 
-                      accuracyScore.accuracy.toFixed(4) : 
+                    {accuracyScore.isRegression ?
+                      accuracyScore.accuracy.toFixed(4) :
                       (accuracyScore.accuracy * 100).toFixed(2) + '%'}
                   </p>
                 </div>
               </div>
-              
+
+              {/* ---------------- Train/Test Split Visualization ---------------- */}
+              {splitInfo && (
+                <div className="mb-6">
+                  <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">Train/Test Split</h3>
+                  <SplitVisualization splitInfo={splitInfo} />
+                </div>
+              )}
+
+              {/* ---------------- Full Metrics Grid ---------------- */}
+              <div className="mb-6">
+                <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">Additional Metrics</h3>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                  {accuracyScore.isRegression ? (
+                    <>
+                      <MetricCard label="Mean Squared Error" value={accuracyScore.mse} />
+                      <MetricCard label="Mean Absolute Error" value={accuracyScore.mae} />
+                      <MetricCard label="Root Mean Squared Error" value={accuracyScore.rmse} />
+                    </>
+                  ) : (
+                    <>
+                      <MetricCard label="Precision (weighted)" value={accuracyScore.precision} />
+                      <MetricCard label="Recall (weighted)" value={accuracyScore.recall} />
+                      <MetricCard label="F1 Score (weighted)" value={accuracyScore.f1} />
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* ---------------- Feature Importance ---------------- */}
               {featureImportance ? (
                 <div className="mb-6">
                   <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">Feature Importance</h3>
@@ -1448,11 +1834,7 @@ const Playground = () => {
                         responsive: true,
                         plugins: {
                           legend: { display: false },
-                          tooltip: {
-                            callbacks: {
-                              label: (context) => context.parsed.x.toFixed(4)
-                            }
-                          }
+                          tooltip: { callbacks: { label: (context) => context.parsed.x.toFixed(4) } }
                         },
                         scales: { x: { beginAtZero: true } }
                       }}
@@ -1466,39 +1848,254 @@ const Playground = () => {
                       <ExclamationTriangleIcon className="h-5 w-5 text-yellow-400" />
                     </div>
                     <div className="ml-3">
-                      <p className="text-sm text-yellow-700">
-                        Feature importance not available for this model type.
-                      </p>
+                      <p className="text-sm text-yellow-700">Feature importance not available for this model type.</p>
                     </div>
                   </div>
                 </div>
               )}
-              
+                            {/* ---------------- ROC Curve (Binary Classification) ---------------- */}
+              {rocCurve && (
+                <div className="mb-6">
+                  <div className="flex justify-between items-center mb-2">
+                    <h3 className="text-sm font-medium text-[var(--color-gray-700)]">
+                      ROC Curve
+                    </h3>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-[var(--color-primary-100)] text-[var(--color-primary-800)]">
+                      AUC = {rocCurve.auc.toFixed(4)}
+                    </span>
+                  </div>
+                  <div className="bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)]">
+                    <div className="h-96">
+                      <Line
+                        data={{
+                          labels: rocCurve.fpr.map(f => f.toFixed(4)),
+                          datasets: [
+                            {
+                              label: `ROC (AUC = ${rocCurve.auc.toFixed(4)})`,
+                              data: rocCurve.tpr,
+                              borderColor: 'rgba(79, 70, 229, 1)',        // primary-600
+                              backgroundColor: 'rgba(79, 70, 229, 0.15)',
+                              borderWidth: 2,
+                              fill: true,
+                              tension: 0,
+                              pointRadius: 0,
+                            },
+                            {
+                              label: 'Random Classifier (AUC = 0.5000)',
+                              data: rocCurve.fpr,                        // y = x
+                              borderColor: 'rgba(220, 38, 38, 0.7)',     // red-600
+                              backgroundColor: 'rgba(0,0,0,0)',
+                              borderWidth: 1.5,
+                              borderDash: [6, 4],
+                              fill: false,
+                              tension: 0,
+                              pointRadius: 0,
+                            },
+                          ],
+                        }}
+                        options={{
+                          responsive: true,
+                          maintainAspectRatio: false,
+                          plugins: {
+                            legend: { position: 'top' },
+                            tooltip: {
+                              callbacks: {
+                                label: (ctx) =>
+                                  `${ctx.dataset.label}: FPR=${parseFloat(ctx.label).toFixed(4)}, TPR=${ctx.parsed.y.toFixed(4)}`,
+                              },
+                            },
+                          },
+                          scales: {
+                            x: {
+                              title: { display: true, text: 'False Positive Rate' },
+                              beginAtZero: true,
+                              max: 1,
+                              ticks: { stepSize: 0.2 },
+                            },
+                            y: {
+                              title: { display: true, text: 'True Positive Rate' },
+                              beginAtZero: true,
+                              max: 1,
+                              ticks: { stepSize: 0.2 },
+                            },
+                          },
+                        }}
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-[var(--color-gray-500)]">
+                      The blue curve shows the model's tradeoff between true and false positives.
+                      The closer it hugs the top-left corner, the better. AUC of 0.5 (red dashed line)
+                      is random guessing.
+                    </p>
+                  </div>
+                </div>
+              )}
+              {/* ---------------- Confusion Matrix Heatmap ---------------- */}
               {confusionMatrix && (
                 <div className="mb-6">
                   <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">Confusion Matrix</h3>
                   <div className="bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)]">
-                    <ConfusionMatrix 
-                      matrix={confusionMatrix.matrix} 
-                      labels={confusionMatrix.labels} 
+                    <ConfusionMatrix
+                      matrix={confusionMatrix.matrix}
+                      labels={confusionMatrix.labels}
                     />
+                    <p className="mt-2 text-xs text-[var(--color-gray-500)]">
+                      Diagonal cells (green) = correct predictions. Off-diagonal (red) = misclassifications.
+                    </p>
                   </div>
                 </div>
               )}
-              
+              {/* ---------------- Actual vs Predicted (Regression) ---------------- */}
+              {predictionsVsActual && predictionsVsActual.length > 0 && (
+                <div className="mb-6">
+                  <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">
+                    Actual vs Predicted
+                  </h3>
+                  <div className="bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)]">
+                    <div className="h-96">
+                      <Scatter
+                        data={{
+                          datasets: [
+                            {
+                              // Reference line y = x, drawn from the observed range
+                              label: 'Perfect Prediction',
+                              data: (() => {
+                                const actuals = predictionsVsActual.map(p => p.actual);
+                                const minVal = Math.min(...actuals);
+                                const maxVal = Math.max(...actuals);
+                                return [
+                                  { x: minVal, y: minVal },
+                                  { x: maxVal, y: maxVal },
+                                ];
+                              })(),
+                              borderColor: 'rgba(220, 38, 38, 0.9)',   // red-600
+                              backgroundColor: 'rgba(220, 38, 38, 0.9)',
+                              borderWidth: 2,
+                              pointRadius: 0,
+                              showLine: true,
+                              fill: false,
+                              tension: 0,
+                            },
+                            {
+                              label: 'Model Predictions',
+                              data: predictionsVsActual.map(p => ({
+                                x: p.actual,
+                                y: p.predicted,
+                              })),
+                              backgroundColor: 'rgba(79, 70, 229, 0.6)',   // primary-600
+                              borderColor: 'rgba(79, 70, 229, 1)',
+                              pointRadius: 4,
+                            },
+                          ],
+                        }}
+                        options={{
+                          responsive: true,
+                          maintainAspectRatio: false,
+                          plugins: {
+                            legend: { position: 'top' },
+                            tooltip: {
+                              callbacks: {
+                                label: (ctx) =>
+                                  `${ctx.dataset.label}: (actual=${ctx.parsed.x.toFixed(4)}, predicted=${ctx.parsed.y.toFixed(4)})`,
+                              },
+                            },
+                          },
+                          scales: {
+                            x: {
+                              title: { display: true, text: 'Actual' },
+                              beginAtZero: false,
+                            },
+                            y: {
+                              title: { display: true, text: 'Predicted' },
+                              beginAtZero: false,
+                            },
+                          },
+                        }}
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-[var(--color-gray-500)]">
+                      Points near the red diagonal line indicate accurate predictions.
+                      Systematic deviation reveals where the model struggles.
+                    </p>
+                  </div>
+                </div>
+              )}
+              {/* ---------------- Classification Report Table ---------------- */}
+              {classificationReport && (
+                <div className="mb-6">
+                  <h3 className="text-sm font-medium text-[var(--color-gray-700)] mb-2">Classification Report</h3>
+                  <div className="bg-[var(--color-gray-50)] p-4 rounded-lg border border-[var(--color-gray-200)] overflow-x-auto">
+                    <table className="min-w-full divide-y divide-[var(--color-gray-200)] text-sm">
+                      <thead className="bg-[var(--color-gray-100)]">
+                        <tr>
+                          <th className="px-4 py-2 text-left text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Class</th>
+                          <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Precision</th>
+                          <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Recall</th>
+                          <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">F1-Score</th>
+                          <th className="px-4 py-2 text-right text-xs font-medium text-[var(--color-gray-700)] uppercase tracking-wider">Support</th>
+                        </tr>
+                      </thead>
+                      <tbody className="bg-white divide-y divide-[var(--color-gray-200)]">
+                        {Object.entries(classificationReport).map(([key, value]) => {
+                          // Skip summary rows — they're rendered separately below.
+                          if (['accuracy', 'macro avg', 'weighted avg'].includes(key)) return null;
+                          return (
+                            <tr key={key}>
+                              <td className="px-4 py-2 font-medium text-[var(--color-gray-700)]">{key}</td>
+                              <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">
+                                {typeof value.precision === 'number' ? value.precision.toFixed(4) : '—'}
+                              </td>
+                              <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">
+                                {typeof value.recall === 'number' ? value.recall.toFixed(4) : '—'}
+                              </td>
+                              <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">
+                                {typeof value['f1-score'] === 'number' ? value['f1-score'].toFixed(4) : '—'}
+                              </td>
+                              <td className="px-4 py-2 text-right text-[var(--color-gray-600)]">
+                                {value.support ?? '—'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+
+                        {/* Summary rows */}
+                        {classificationReport['macro avg'] && (
+                          <tr className="bg-[var(--color-gray-50)] font-medium">
+                            <td className="px-4 py-2 text-[var(--color-gray-700)]">Macro Avg</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['macro avg'].precision.toFixed(4)}</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['macro avg'].recall.toFixed(4)}</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['macro avg']['f1-score'].toFixed(4)}</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['macro avg'].support}</td>
+                          </tr>
+                        )}
+                        {classificationReport['weighted avg'] && (
+                          <tr className="bg-[var(--color-gray-100)] font-semibold">
+                            <td className="px-4 py-2 text-[var(--color-gray-800)]">Weighted Avg</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['weighted avg'].precision.toFixed(4)}</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['weighted avg'].recall.toFixed(4)}</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['weighted avg']['f1-score'].toFixed(4)}</td>
+                            <td className="px-4 py-2 text-right">{classificationReport['weighted avg'].support}</td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               <div className="flex justify-end">
-              <button
-                onClick={handleSaveModel}
-                className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[var(--color-accent-500)] transition backdrop-blur-sm hover:backdrop-blur-md cursor-pointer"
-              >
-                Save Model
-              </button>
+                <button
+                  onClick={handleSaveModel}
+                  className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-[var(--color-accent-600)] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[var(--color-accent-500)] transition backdrop-blur-sm hover:backdrop-blur-md cursor-pointer"
+                >
+                  Save Model
+                </button>
               </div>
             </div>
           )}
         </div>
       </main>
-      
+
       <Footer />
     </div>
   );

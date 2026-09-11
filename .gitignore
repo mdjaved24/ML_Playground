@@ -1,16 +1,46 @@
-".env" 
-# Ignore all .env files in all directories
-**/.env
-**/.env*
+# ===== Python / Django (backend) =====
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+env/
+.venv/
+*.log
+local_settings.py
+db.sqlite3
+db.sqlite3-journal
+backend/media/
+staticfiles/
+static_root/
+build/
+dist/
+*.egg-info/
+*.egg
+.pytest_cache/
+htmlcov/
+.coverage
+.coverage.*
 
-# Specifically ignore backend and frontend environment files
-backend/.env
-backend/.env.*
-frontend/.env
-frontend/.env.*
+# ===== Node / Frontend =====
+node_modules/
+frontend/dist/
+frontend/build/
+frontend/.next/
+frontend/coverage/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 
-# Optional: Ignore common environment file patterns
-.env.local
-.env.development
-.env.production
-.env.test
+# ===== Environment variables (both) =====
+.env
+.env.*
+!.env.example
+
+# ===== IDE / editor =====
+.vscode/
+.idea/
+*.swp
+
+# ===== OS files =====
+.DS_Store
+Thumbs.db
